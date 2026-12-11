@@ -414,29 +414,6 @@ fn resolve_jump(jump: Option<&'static str>, rows: &[Row]) -> Option<&'static str
         .find(|name| header_row(rows, name).is_some())
 }
 
-fn take_plain_key(ui: &mut egui::Ui, key: Key) -> bool {
-    ui.input_mut(|input| {
-        let mut taken = false;
-        input.events.retain(|event| {
-            if taken {
-                return true;
-            }
-            let matches = matches!(
-                event,
-                egui::Event::Key {
-                    key: found,
-                    pressed: true,
-                    modifiers,
-                    ..
-                } if *found == key && *modifiers == Modifiers::NONE
-            );
-            taken |= matches;
-            !matches
-        });
-        taken
-    })
-}
-
 fn move_emoji_selection(selected: usize, count: usize, columns: usize, key: Key) -> usize {
     if count == 0 {
         return 0;
@@ -721,10 +698,10 @@ fn emoji_grid(
                 Key::ArrowDown,
             ]
             .into_iter()
-            .find(|key| take_plain_key(ui, *key))
+            .find(|key| widgets::take_plain_key(ui, *key))
         })
         .flatten();
-    let submit = search_active && take_plain_key(ui, Key::Enter);
+    let submit = search_active && widgets::take_plain_key(ui, Key::Enter);
     let mut search = app.picker_search.clone();
     let search_hint = gettext(app.locale, "Search emoji");
     let response = search_box(

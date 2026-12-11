@@ -1212,29 +1212,6 @@ fn emoji_candidates(app: &App, query: &str) -> Vec<EmojiSuggestion> {
         .collect()
 }
 
-fn take_plain_key(ui: &mut egui::Ui, key: Key) -> bool {
-    ui.input_mut(|input| {
-        let mut taken = false;
-        input.events.retain(|event| {
-            if taken {
-                return true;
-            }
-            let matches = matches!(
-                event,
-                egui::Event::Key {
-                    key: found,
-                    pressed: true,
-                    modifiers,
-                    ..
-                } if *found == key && *modifiers == Modifiers::NONE
-            );
-            taken |= matches;
-            !matches
-        });
-        taken
-    })
-}
-
 /// Slack-style emoji suggestions above the composer. The composer keeps
 /// focus, so ordinary typing continues refining the query.
 fn emoji_suggestions(app: &mut App, ui: &mut egui::Ui, field: egui::Id) {
@@ -1252,8 +1229,8 @@ fn emoji_suggestions(app: &mut App, ui: &mut egui::Ui, field: egui::Id) {
         return;
     }
 
-    let down = take_plain_key(ui, Key::ArrowDown);
-    let up = take_plain_key(ui, Key::ArrowUp);
+    let down = widgets::take_plain_key(ui, Key::ArrowDown);
+    let up = widgets::take_plain_key(ui, Key::ArrowUp);
     if down {
         app.emoji_selected = (app.emoji_selected + 1) % candidates.len();
     }
@@ -1261,7 +1238,7 @@ fn emoji_suggestions(app: &mut App, ui: &mut egui::Ui, field: egui::Id) {
         app.emoji_selected = (app.emoji_selected + candidates.len() - 1) % candidates.len();
     }
     app.emoji_selected = app.emoji_selected.min(candidates.len() - 1);
-    let submit = take_plain_key(ui, Key::Enter) || take_plain_key(ui, Key::Tab);
+    let submit = widgets::take_plain_key(ui, Key::Enter) || widgets::take_plain_key(ui, Key::Tab);
     let mut picked = submit.then(|| candidates[app.emoji_selected].clone());
     let palette = app.palette;
 
@@ -1389,8 +1366,8 @@ fn mention_picker(app: &mut App, ui: &mut egui::Ui, chat: &Chat, field: egui::Id
     if candidates.is_empty() {
         return;
     }
-    let down = take_plain_key(ui, Key::ArrowDown);
-    let up = take_plain_key(ui, Key::ArrowUp);
+    let down = widgets::take_plain_key(ui, Key::ArrowDown);
+    let up = widgets::take_plain_key(ui, Key::ArrowUp);
     if down {
         app.mention_selected = (app.mention_selected + 1) % candidates.len();
     }
@@ -1398,7 +1375,7 @@ fn mention_picker(app: &mut App, ui: &mut egui::Ui, chat: &Chat, field: egui::Id
         app.mention_selected = (app.mention_selected + candidates.len() - 1) % candidates.len();
     }
     app.mention_selected = app.mention_selected.min(candidates.len() - 1);
-    let submit = take_plain_key(ui, Key::Enter) || take_plain_key(ui, Key::Tab);
+    let submit = widgets::take_plain_key(ui, Key::Enter) || widgets::take_plain_key(ui, Key::Tab);
     let mut picked = submit.then(|| candidates[app.mention_selected].clone());
     let palette = app.palette;
     let everyone_alias = crate::mentions::everyone_alias(app.locale);
@@ -11300,7 +11277,7 @@ fn motion_clip(
             ui.painter().rect_filled(picture, 6.0, Color32::BLACK);
             paint_texture(
                 ui,
-                fit_within(texture.resolution_vec2(), picture),
+                widgets::fit_within(texture.resolution_vec2(), picture),
                 texture.id(),
                 Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1.0, 1.0)),
                 6.0,
@@ -11553,7 +11530,7 @@ fn video(
                 ui.painter().rect_filled(rect, 6.0, Color32::BLACK);
                 paint_texture(
                     ui,
-                    fit_within(frame.resolution_vec2(), rect),
+                    widgets::fit_within(frame.resolution_vec2(), rect),
                     frame.id(),
                     Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1.0, 1.0)),
                     6.0,
@@ -11572,7 +11549,7 @@ fn video(
                     {
                         paint_texture(
                             ui,
-                            fit_within(texture.resolution_vec2(), rect),
+                            widgets::fit_within(texture.resolution_vec2(), rect),
                             texture.id(),
                             Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1.0, 1.0)),
                             6.0,
@@ -12105,15 +12082,6 @@ fn paint_texture(ui: &egui::Ui, rect: Rect, texture: egui::TextureId, uv: Rect, 
         )
         .with_texture(texture, uv),
     );
-}
-
-/// The largest rect with the proportions of `size` centred in `rect`.
-fn fit_within(size: Vec2, rect: Rect) -> Rect {
-    if size.x <= 0.0 || size.y <= 0.0 {
-        return rect;
-    }
-    let scale = (rect.width() / size.x).min(rect.height() / size.y);
-    Rect::from_center_size(rect.center(), size * scale)
 }
 
 /// Lines an attachment's name may take before it is cut.

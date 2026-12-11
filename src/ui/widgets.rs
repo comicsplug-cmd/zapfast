@@ -3,7 +3,8 @@
 use std::path::Path;
 
 use egui::{
-    Align, Color32, CornerRadius, Layout, Rect, Sense, Stroke, Ui, UiBuilder, Vec2, pos2, vec2,
+    Align, Color32, CornerRadius, Key, Layout, Modifiers, Rect, Sense, Stroke, Ui, UiBuilder, Vec2,
+    pos2, vec2,
 };
 
 use fastframe_ui::MessageStatus;
@@ -543,6 +544,40 @@ pub fn scroll_offset_later(ctx: &egui::Context, id: egui::Id, offset: Vec2) {
 /// once.
 pub fn take_scroll_offset(ctx: &egui::Context, id: egui::Id) -> Option<Vec2> {
     ctx.data_mut(|data| data.remove_temp::<Vec2>(pending_offset_id(id)))
+}
+
+/// Takes the first plain (unmodified) press of `key` out of this frame's
+/// input, so the field below it does not see the key a second time.
+pub fn take_plain_key(ui: &mut Ui, key: Key) -> bool {
+    ui.input_mut(|input| {
+        let mut taken = false;
+        input.events.retain(|event| {
+            if taken {
+                return true;
+            }
+            let matches = matches!(
+                event,
+                egui::Event::Key {
+                    key: found,
+                    pressed: true,
+                    modifiers,
+                    ..
+                } if *found == key && *modifiers == Modifiers::NONE
+            );
+            taken |= matches;
+            !matches
+        });
+        taken
+    })
+}
+
+/// The largest rect with the proportions of `size` centred in `rect`.
+pub fn fit_within(size: Vec2, rect: Rect) -> Rect {
+    if size.x <= 0.0 || size.y <= 0.0 {
+        return rect;
+    }
+    let scale = (rect.width() / size.x).min(rect.height() / size.y);
+    Rect::from_center_size(rect.center(), size * scale)
 }
 
 fn pending_offset_id(id: egui::Id) -> egui::Id {

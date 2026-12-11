@@ -17,6 +17,7 @@ use crate::i18n::{Locale, gettext};
 use crate::model::Action;
 use crate::theme::{self, Icon, Palette};
 use crate::ui::widgets;
+use crate::wallpaper::cover_uv;
 
 /// The area's id, so the surface keeps its place in the layer order.
 const SURFACE: &str = "zapfast-call-surface";
@@ -1148,29 +1149,6 @@ fn video_tile(ui: &mut egui::Ui, name: &str, texture: egui::TextureId, size: Vec
         label,
         Color32::WHITE,
     );
-}
-
-/// The part of a picture of `image` size that covers a tile of `tile` size:
-/// the middle of it, cut down on whichever side is too long.
-fn cover_uv(image: Vec2, tile: Vec2) -> Rect {
-    let full = Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0));
-    if image.x <= 0.0 || image.y <= 0.0 || tile.x <= 0.0 || tile.y <= 0.0 {
-        return full;
-    }
-    let (picture, frame) = (image.x / image.y, tile.x / tile.y);
-    if picture > frame {
-        let keep = frame / picture;
-        Rect::from_min_max(
-            egui::pos2((1.0 - keep) / 2.0, 0.0),
-            egui::pos2((1.0 + keep) / 2.0, 1.0),
-        )
-    } else {
-        let keep = picture / frame;
-        Rect::from_min_max(
-            egui::pos2(0.0, (1.0 - keep) / 2.0),
-            egui::pos2(1.0, (1.0 + keep) / 2.0),
-        )
-    }
 }
 
 /// One person's tile on a group call: their picture and name, dimmed while

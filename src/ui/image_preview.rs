@@ -15,6 +15,7 @@ use crate::model::{Action, Dialog};
 use crate::theme::{self, Icon};
 
 use super::conversation::thumbnail_uri;
+use super::widgets;
 
 /// Height of the header across the top.
 const HEADER: f32 = 56.0;
@@ -1430,7 +1431,7 @@ fn thumb(
             }
         }
         (_, _, Some(texture)) => {
-            let fitted = fit_within(texture.resolution_vec2(), rect);
+            let fitted = widgets::fit_within(texture.resolution_vec2(), rect);
             egui::Image::from_texture(texture)
                 .corner_radius(6.0)
                 .paint_at(ui, fitted);
@@ -1702,7 +1703,7 @@ fn paint_sticker(
             crate::animation::Frame::Ready(texture) => {
                 ui.painter().image(
                     texture.id(),
-                    fit_within(texture.resolution_vec2(), rect),
+                    widgets::fit_within(texture.resolution_vec2(), rect),
                     full,
                     egui::Color32::WHITE,
                 );
@@ -1715,7 +1716,7 @@ fn paint_sticker(
         let image = crate::ui::widgets::file_image(ui, preview.path());
         match image.load_for_size(ui.ctx(), rect.size()) {
             Ok(egui::load::TexturePoll::Ready { texture }) => {
-                image.paint_at(ui, fit_within(texture.size, rect));
+                image.paint_at(ui, widgets::fit_within(texture.size, rect));
                 Some(true)
             }
             Ok(egui::load::TexturePoll::Pending { .. }) => None,
@@ -1727,15 +1728,6 @@ fn paint_sticker(
         Some(false) => theme::paint_icon(ui, Icon::Sticker, rect, 64.0, palette.secondary),
         None => theme::paint_spinner(ui, rect, 28.0, palette.accent),
     }
-}
-
-/// Fit a poster or sticker into its available rectangle without changing its aspect ratio.
-fn fit_within(size: Vec2, rect: Rect) -> Rect {
-    if size.x <= 0.0 || size.y <= 0.0 {
-        return rect;
-    }
-    let scale = (rect.width() / size.x).min(rect.height() / size.y);
-    Rect::from_center_size(rect.center(), size * scale)
 }
 
 /// Zoom factor the wheel or a pinch asks for over the preview area, with the
@@ -1850,12 +1842,12 @@ mod tests {
             assert!(card <= height.max(without), "{height}: {card}");
         }
         let square = Rect::from_min_size(egui::Pos2::ZERO, Vec2::splat(600.0));
-        assert_eq!(fit_within(vec2(512.0, 512.0), square), square);
+        assert_eq!(widgets::fit_within(vec2(512.0, 512.0), square), square);
         assert_eq!(
-            fit_within(vec2(512.0, 256.0), square),
+            widgets::fit_within(vec2(512.0, 256.0), square),
             Rect::from_min_max(egui::pos2(0.0, 150.0), egui::pos2(600.0, 450.0))
         );
-        assert_eq!(fit_within(Vec2::ZERO, square), square);
+        assert_eq!(widgets::fit_within(Vec2::ZERO, square), square);
     }
 
     #[test]
