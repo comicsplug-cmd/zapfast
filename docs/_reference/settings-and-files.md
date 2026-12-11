@@ -20,16 +20,22 @@ On Linux:
 | Stickers and packs | `~/.local/state/zapfast/accounts/<id>/stickers/` | Plain WebP files; each pack is a folder |
 | Wallpaper image | `~/.local/state/zapfast/accounts/<id>/wallpaper.jpg` | Copy of the chosen picture (or `.png`, `.webp`, `.gif`) |
 | Attachments, avatars | `~/.cache/zapfast/accounts/<id>/` | Safe to delete; available files download again when viewed |
+| Stored attachment copies | `~/.local/state/zapfast/accounts/<id>/media/` | Downloaded files kept again by content hash, outside the cache, so they survive a cache clear; delete them with **Clear stored…** in Settings > Files |
 | Last run's log | `~/.local/state/zapfast/zapfast.log` | `--verbose` for more |
 | The run before's log | `~/.local/state/zapfast/zapfast.previous.log` | Kept for one more start |
 | Crash log | `~/.local/state/zapfast/panic.log` | Safe to delete |
 
 Back up the archive if you need its history. WhatsApp sends only recent
 history to a new device, although ZapFast can request some older messages from
-the phone. Clearing the media cache makes ZapFast download attachments again.
-A message deleted for everyone, or deleted for you, takes its downloaded file
-out of the media cache, unless another message uses the same file; a deleted
-for everyone message also keeps no copy of its original in the archive. Files
+the phone. Clearing the media cache makes ZapFast download attachments without
+a stored copy again; attachments with one open from the copy instead, since
+WhatsApp's copy of a file expires. The stored copies are named by the hash of
+their contents rather than by where they were downloaded to, so they are
+found again after the profile moves to another folder or computer, and the
+same file sent in several chats is kept once. A message deleted for everyone,
+or deleted for you, takes its downloaded file out of the media cache and its
+stored copy, unless another message uses the same file; a deleted for
+everyone message also keeps no copy of its original in the archive. Files
 in a download folder you chose stay.
 Expired attachments may still be available through the phone.
 If a downloaded file has gone when you try to open it, ZapFast says so and its
@@ -40,8 +46,12 @@ the downloaded file is kept in its destination.
 **Settings > Files > Storage used** shows how much space the account on screen
 has in its media cache, split into images, videos and GIFs, stickers, and other
 files. **Clear…** there deletes that account's cached attachments after asking:
-its messages, its other caches, and the other accounts' files stay, and so do
-files in a download folder you chose.
+its messages, its stored copies, its other caches, and the other accounts'
+files stay, and so do files in a download folder you chose. Below the cache
+rows, **Stored copies kept** shows the durable copies' size and file count;
+**Clear stored…** there deletes them after asking. Clearing them keeps
+messages and files in a download folder you chose, and attachments then
+download again when you open them, while WhatsApp still has them.
 **Settings > Files > Change…** sends new downloads to another folder, leaving
 earlier ones in place. New downloads use one fixed layout inside that folder:
 `<account>/<chat name>/file`, where the account folder is the account's phone
@@ -372,9 +382,15 @@ you are done.
 
 Choose **Export chat…** from a conversation's menu to save all of its locally
 stored messages as a UTF-8 text file. **Include downloaded attachments (ZIP)**
-adds the existing files and `_chat.txt` to one ZIP. The text uses UTC timestamps
+adds the existing files, `_chat.txt`, and a `manifest.tsv` to one ZIP. The text uses UTC timestamps
 and preserves multiline messages and captions. Missing attachments are listed as
 unavailable; this never downloads files or requests older history from the phone.
+The manifest has one tab-separated row per attachment (motion clips, audio
+sticker sounds and carousel cards included): UTC time, message id, sender,
+kind, file name, mime type, declared size, the stored copy's SHA-256 where
+one is kept, whether the file was attached or missing, and the ZIP entry it
+was stored as. Fields escape tabs and newlines with backslashes, so each
+row stays on one line however a file was named.
 
 Exports are unencrypted. Locked chats cannot be exported. Cancel stops the job;
 locking the app, clearing/deleting the chat or unlinking the account also cancels

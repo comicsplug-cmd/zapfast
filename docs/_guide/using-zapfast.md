@@ -977,7 +977,10 @@ the link only while the details are open, never on disk.
 
 **Media, links and docs** in the panel lists the photos and videos, the
 documents, and the links shared in the chat, newest first: click a photo or a
-document to go to its message, or a link to open it in the browser.
+document to go to its message, or a link to open it in the browser. The docs
+list can be searched by file name, beyond the newest documents it first
+shows, and each row says whether a stored copy is kept or the file is not
+downloaded yet.
 The square thumbnails here and along the media viewer's bottom edge show a
 centered crop without stretching the picture; opening it shows the full image.
 Press Escape to go back to the overview, and again to close the panel. Drag its
