@@ -578,12 +578,6 @@ fn denser(color: Color32, factor: f32) -> Color32 {
     Color32::from_rgba_unmultiplied(r, g, b, alpha)
 }
 
-/// Converts HSL to color bytes for non-egui drawing.
-pub fn hsl_rgb(hue: f32, saturation: f32, lightness: f32) -> [u8; 3] {
-    let color = hsl(hue, saturation, lightness);
-    [color.r(), color.g(), color.b()]
-}
-
 fn hsl(hue: f32, saturation: f32, lightness: f32) -> Color32 {
     let chroma = (1.0 - (2.0 * lightness - 1.0).abs()) * saturation;
     let sector = hue / 60.0;
@@ -1351,14 +1345,6 @@ pub fn link(
             .hline(rect.x_range(), rect.bottom() - 1.0, Stroke::new(1.0, color));
     }
     response.on_hover_cursor(egui::CursorIcon::PointingHand)
-}
-
-pub fn section_title(ui: &mut egui::Ui, palette: &Palette, label: &str) -> Response {
-    text(ui, label, bold(17.0), palette.text)
-}
-
-pub fn subtle(ui: &mut egui::Ui, palette: &Palette, label: &str) -> Response {
-    text(ui, label, regular(13.0), palette.secondary)
 }
 
 /// Mixes two colors; `t = 1` returns `b`.

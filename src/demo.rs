@@ -8,8 +8,6 @@ mod focus_trace;
 #[cfg(test)]
 mod perf;
 
-use std::collections::HashMap;
-
 use crate::app::{App, Conversation, Presence};
 use crate::backend::LinkStatus;
 use crate::calls::{CallPhase, CallUpdate};
@@ -4957,14 +4955,6 @@ fn stock_frame(photo: stock::Photo, height: u32) -> egui::ColorImage {
         [picture.width() as usize, picture.height() as usize],
         picture.as_raw(),
     )
-}
-
-#[allow(dead_code)]
-fn contacts_by_id(app: &App) -> HashMap<&str, &Contact> {
-    app.contacts
-        .iter()
-        .map(|(id, contact)| (id.as_str(), contact))
-        .collect()
 }
 
 #[cfg(test)]

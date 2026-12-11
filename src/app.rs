@@ -7721,37 +7721,6 @@ impl App {
         self.follow_outgoing();
     }
 
-    #[allow(dead_code)]
-    fn send_files(&mut self, paths: Vec<PathBuf>) {
-        let Some(chat) = self.open_chat.clone() else {
-            self.toast_error(crate::i18n::gettext(self.locale, "Open a chat first"));
-            return;
-        };
-        if paths.is_empty() {
-            return;
-        }
-        // The count takes this language's own plural form.
-        self.toast(
-            crate::i18n::ngettext(
-                self.locale,
-                "Sending {} file…",
-                "Sending {} files…",
-                paths.len() as u32,
-            )
-            .replace("{}", &paths.len().to_string()),
-        );
-        self.backend.send(Command::SendFiles {
-            chat,
-            paths,
-            documents: false,
-            view_once: false,
-            caption: None,
-            mentions: Vec::new(),
-            quoting: None,
-        });
-        self.follow_outgoing();
-    }
-
     fn tick(&mut self, ctx: &egui::Context) {
         let now = Instant::now();
         self.tick_call(ctx);

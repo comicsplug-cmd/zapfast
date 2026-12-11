@@ -12815,30 +12815,6 @@ fn attachment_name(content: &Content, path: &Path) -> String {
     crate::safety::plain_file_name(&name).replace(['/', '\\'], "_")
 }
 
-/// Whether a conversation has visible content. Used by tests.
-#[allow(dead_code)]
-pub fn has_messages(conversation: &Conversation) -> bool {
-    !conversation.messages.is_empty()
-}
-
-#[allow(dead_code)]
-fn status_label(status: Delivery) -> &'static str {
-    match status {
-        Delivery::None => "",
-        Delivery::Pending => "sending",
-        Delivery::Sent => "sent",
-        Delivery::Delivered => "delivered",
-        Delivery::Read => "read",
-        Delivery::Played => "played",
-        Delivery::Failed => "failed",
-    }
-}
-
-#[allow(dead_code)]
-fn chat_of(chat: &ChatId) -> &str {
-    chat
-}
-
 #[cfg(test)]
 mod tests {
     /// A participant named like a placeholder of the header's line goes in

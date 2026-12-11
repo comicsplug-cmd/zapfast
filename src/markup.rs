@@ -312,14 +312,6 @@ pub fn plain(text: &str, mentions: &[Mention]) -> String {
         .collect()
 }
 
-/// Replaces mention ids with names without parsing other markup.
-pub fn name_mentions(text: &str, mentions: &[Mention]) -> String {
-    if mentions.is_empty() {
-        return text.to_owned();
-    }
-    plain(text, mentions)
-}
-
 // Characters the scans have read. The tests count them, to keep the work
 // per character of a message fixed (#1177).
 #[cfg(test)]

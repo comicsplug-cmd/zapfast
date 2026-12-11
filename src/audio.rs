@@ -4,7 +4,7 @@
 
 use std::collections::HashMap;
 use std::num::NonZero;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
@@ -1021,12 +1021,6 @@ fn capture(
         take(&mut heard, block);
     }
     heard
-}
-
-/// Temporary recording path used before sending and archiving.
-#[allow(dead_code)]
-pub fn recording_path(dir: &Path) -> PathBuf {
-    dir.join(format!("voice-{}.ogg", crate::util::now()))
 }
 
 #[cfg(test)]
