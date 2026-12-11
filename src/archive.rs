@@ -44,6 +44,21 @@ pub struct Removed {
     pub existed: bool,
     /// Attachment paths the removed messages pointed at.
     pub media: Vec<PathBuf>,
+    /// Media-store blob names the removed messages pointed at.
+    pub blobs: Vec<String>,
+}
+
+/// One attachment of a message, as stored: where its file is, and its
+/// durable media-store blob name when a copy is kept.
+#[derive(Clone, Debug, PartialEq)]
+pub struct AttachmentSlot {
+    pub chat: String,
+    pub id: String,
+    /// The carousel card's index, or `None` for the message's own
+    /// attachment (a card's header image included).
+    pub card: Option<usize>,
+    pub path: Option<PathBuf>,
+    pub blob: Option<String>,
 }
 
 /// Recent phone sticker metadata, last-used time, and optional local file.
@@ -152,6 +167,15 @@ CREATE TABLE IF NOT EXISTS messages (
     PRIMARY KEY (chat, id)
 );
 CREATE INDEX IF NOT EXISTS messages_by_time ON messages (chat, timestamp);
+-- The content-kind, document-name and attachment slots the media and
+-- document listings filter on, so they read an index instead of
+-- evaluating the JSON of every row in the chat. The expressions must
+-- match the queries' exactly to be used.
+CREATE INDEX IF NOT EXISTS messages_by_kind ON messages (chat, (json_extract(content, '$.kind')), timestamp DESC, rowid DESC);
+CREATE INDEX IF NOT EXISTS messages_by_doc_name ON messages (chat, (json_extract(content, '$.file_name')))
+    WHERE json_extract(content, '$.kind') = 'document';
+CREATE INDEX IF NOT EXISTS messages_by_media_path ON messages ((json_extract(content, '$.media.path')));
+CREATE INDEX IF NOT EXISTS messages_by_media_blob ON messages ((json_extract(content, '$.media.blob')));
 CREATE TABLE IF NOT EXISTS motion_clips (
     chat TEXT NOT NULL,
     parent TEXT NOT NULL,
@@ -1497,6 +1521,29 @@ impl Archive {
         }
     }
 
+    /// Records (or, with `None`, forgets) an attachment's durable
+    /// media-store blob name, beside the path it already records.
+    pub fn set_media_blob(
+        &self,
+        chat: &str,
+        id: &str,
+        card: Option<usize>,
+        blob: Option<&str>,
+    ) -> Result<Option<Message>> {
+        let Some(mut message) = self.message(chat, id)? else {
+            return Ok(None);
+        };
+        let Some(media) = message.content.media_at_mut(card) else {
+            return Ok(None);
+        };
+        media.blob = blob.map(str::to_owned);
+        if self.set_content(chat, id, &message.content, message.edited)? {
+            Ok(Some(message))
+        } else {
+            Ok(None)
+        }
+    }
+
     /// Keeps the download keys of a motion photo's clip and marks its photo.
     /// Returns whether an archived photo changed.
     pub fn put_motion_clip(
@@ -1548,6 +1595,23 @@ impl Archive {
         self.set_content(chat, id, &message.content, message.edited)
     }
 
+    /// Records (or, with `None`, forgets) a motion clip's or audio
+    /// sticker sound's durable media-store blob name.
+    pub fn set_motion_blob(&self, chat: &str, id: &str, blob: Option<&str>) -> Result<bool> {
+        let Some(mut message) = self.message(chat, id)? else {
+            return Ok(false);
+        };
+        let clip = match &mut message.content {
+            Content::Image { motion, .. } => motion.get_or_insert_default(),
+            Content::Sticker {
+                audio: Some(audio), ..
+            } => audio,
+            _ => return Ok(false),
+        };
+        clip.blob = blob.map(str::to_owned);
+        self.set_content(chat, id, &message.content, message.edited)
+    }
+
     /// Returns all recorded motion clip paths.
     pub fn motion_paths(&self) -> Result<Vec<(String, String, PathBuf)>> {
         let mut statement = self.connection.prepare(
@@ -1595,6 +1659,69 @@ impl Archive {
                 row.get(1)?,
                 row.get::<_, u32>(2)? as usize,
                 std::path::PathBuf::from(row.get::<_, String>(3)?),
+            ))
+        })?;
+        rows.collect()
+    }
+
+    /// Every attachment slot that has a local file, a store blob, or
+    /// both: the main attachment and a card's header image (card
+    /// `None`, as [`Self::put_media_path_at`] addresses them) and each
+    /// carousel card's picture separately, so the worker can repair
+    /// paths, keep store copies and forget dead blobs slot by slot.
+    pub fn attachment_slots(&self) -> Result<Vec<AttachmentSlot>> {
+        let mut statement = self.connection.prepare(
+            "SELECT chat, id, NULL, json_extract(content, '$.media.path'),
+                    json_extract(content, '$.media.blob')
+             FROM messages
+             WHERE json_extract(content, '$.media.path') IS NOT NULL
+                OR json_extract(content, '$.media.blob') IS NOT NULL
+             UNION ALL
+             SELECT chat, id, NULL, json_extract(content, '$.card.image.path'),
+                    json_extract(content, '$.card.image.blob')
+             FROM messages
+             WHERE json_extract(content, '$.card.image.path') IS NOT NULL
+                OR json_extract(content, '$.card.image.blob') IS NOT NULL
+             UNION ALL
+             SELECT m.chat, m.id, c.key, json_extract(c.value, '$.image.path'),
+                    json_extract(c.value, '$.image.blob')
+             FROM messages m, json_each(m.content, '$.card.carousel') c
+             WHERE json_extract(c.value, '$.image.path') IS NOT NULL
+                OR json_extract(c.value, '$.image.blob') IS NOT NULL",
+        )?;
+        let rows = statement.query_map([], |row| {
+            Ok(AttachmentSlot {
+                chat: row.get(0)?,
+                id: row.get(1)?,
+                card: row.get::<_, Option<u32>>(2)?.map(|index| index as usize),
+                path: row.get::<_, Option<String>>(3)?.map(PathBuf::from),
+                blob: row.get(4)?,
+            })
+        })?;
+        rows.collect()
+    }
+
+    /// Every motion clip or audio-sticker sound slot that has a local
+    /// file, a store blob, or both.
+    pub fn motion_slots(&self) -> Result<Vec<(String, String, Option<PathBuf>, Option<String>)>> {
+        let mut statement = self.connection.prepare(
+            "SELECT chat, id,
+                    coalesce(json_extract(content, '$.motion.path'),
+                             json_extract(content, '$.audio.path')),
+                    coalesce(json_extract(content, '$.motion.blob'),
+                             json_extract(content, '$.audio.blob'))
+             FROM messages
+             WHERE coalesce(json_extract(content, '$.motion.path'),
+                            json_extract(content, '$.audio.path')) IS NOT NULL
+                OR coalesce(json_extract(content, '$.motion.blob'),
+                            json_extract(content, '$.audio.blob')) IS NOT NULL",
+        )?;
+        let rows = statement.query_map([], |row| {
+            Ok((
+                row.get(0)?,
+                row.get(1)?,
+                row.get::<_, Option<String>>(2)?.map(PathBuf::from),
+                row.get(3)?,
             ))
         })?;
         rows.collect()
@@ -2235,6 +2362,35 @@ impl Archive {
         Ok(rows)
     }
 
+    /// One chat's documents, newest first, at most `limit`. With
+    /// `needle`, only documents whose file name matches it, folded as
+    /// message search folds text, so case and accents do not matter.
+    /// The kind and name indexes keep this off a scan of the chat's
+    /// JSON; the name match itself reads only this chat's documents.
+    pub fn documents(
+        &self,
+        chat: &str,
+        needle: Option<&str>,
+        limit: usize,
+    ) -> Result<Vec<Message>> {
+        let pattern = needle
+            .and_then(search_pattern)
+            .unwrap_or_else(|| "%".to_owned());
+        let sql = format!(
+            "SELECT {BARE_COLUMNS}
+             FROM messages
+             WHERE chat = ?1 AND json_valid(content)
+               AND json_extract(content, '$.kind') = 'document'
+               AND search_key(coalesce(json_extract(content, '$.file_name'), ''))
+                   LIKE ?2 ESCAPE '\\'
+             ORDER BY timestamp DESC, rowid DESC
+             LIMIT ?3"
+        );
+        let mut statement = self.connection.prepare(&sql)?;
+        let rows = statement.query_map(params![chat, pattern, limit as i64], searched_message)?;
+        rows.collect()
+    }
+
     /// One chat's newest messages whose content kind matches the SQL
     /// comparison `kinds`, such as `= 'document'`.
     fn rows_of_kind(&self, chat: &str, kinds: &str, limit: usize) -> Result<Vec<Message>> {
@@ -2648,6 +2804,8 @@ impl Archive {
         let removed = if newer {
             let media =
                 self.cached_media("m.chat = ?1 AND m.timestamp <= ?2", params![chat, through])?;
+            let blobs =
+                self.cached_blobs("m.chat = ?1 AND m.timestamp <= ?2", params![chat, through])?;
             self.connection.execute(
                 "DELETE FROM messages WHERE chat = ?1 AND timestamp <= ?2",
                 params![chat, through],
@@ -2663,6 +2821,7 @@ impl Archive {
             Removed {
                 existed: true,
                 media,
+                blobs,
             }
         } else if delete {
             self.delete_chat(chat)?
@@ -2680,6 +2839,7 @@ impl Archive {
     /// sync action does not announce a removal twice.
     pub fn delete_chat(&self, chat: &str) -> Result<Removed> {
         let media = self.chat_media(chat)?;
+        let blobs = self.chat_blobs(chat)?;
         self.connection.execute(
             "INSERT INTO chat_removals (chat, through, muted_until, mute_updated_at)
              SELECT id, COALESCE((SELECT through FROM chat_removals WHERE chat = ?1), 0),
@@ -2698,7 +2858,11 @@ impl Archive {
             .execute("DELETE FROM chats WHERE id = ?1", params![chat])?
             > 0;
         self.purge_chat_rows(chat)?;
-        Ok(Removed { existed, media })
+        Ok(Removed {
+            existed,
+            media,
+            blobs,
+        })
     }
 
     /// Removes a chat's messages while keeping the chat itself, matching
@@ -2706,6 +2870,7 @@ impl Archive {
     /// message join; unread counters reset because clearing implies read.
     pub fn clear_chat(&self, chat: &str) -> Result<Removed> {
         let media = self.chat_media(chat)?;
+        let blobs = self.chat_blobs(chat)?;
         let existed = self.connection.execute(
             "UPDATE chats SET unread = 0, read_through = NULL, pending_read = NULL,
                  marked_unread = 0, pending_unread = NULL
@@ -2713,7 +2878,11 @@ impl Archive {
             params![chat],
         )? > 0;
         self.purge_chat_rows(chat)?;
-        Ok(Removed { existed, media })
+        Ok(Removed {
+            existed,
+            media,
+            blobs,
+        })
     }
 
     /// Drops every chat-scoped row outside the `chats` table itself.
@@ -2941,6 +3110,75 @@ impl Archive {
         ))?;
         let rows =
             statement.query_map(params, |row| Ok(PathBuf::from(row.get::<_, String>(0)?)))?;
+        rows.collect()
+    }
+
+    /// Media-store blob names of one chat.
+    fn chat_blobs(&self, chat: &str) -> Result<Vec<String>> {
+        self.cached_blobs("m.chat = ?1", params![chat])
+    }
+
+    /// Store blob names of message `id` in any of `chats` that no
+    /// other message uses. Read before the message is deleted or
+    /// revoked, so its stored copy can go too.
+    pub fn blobs_only_in(&self, chats: &[String], id: &str) -> Result<Vec<String>> {
+        let chats = serde_json::to_string(chats).unwrap_or_default();
+        let mut blobs = self.cached_blobs(
+            "m.id = ?2 AND m.chat IN (SELECT value FROM json_each(?1))",
+            params![chats, id],
+        )?;
+        blobs.sort();
+        blobs.dedup();
+        let mut only = Vec::new();
+        for blob in blobs {
+            if !self.blob_used_outside(&chats, id, &blob)? {
+                only.push(blob);
+            }
+        }
+        Ok(only)
+    }
+
+    /// Whether any message still names the stored copy `blob`.
+    pub fn blob_in_use(&self, blob: &str) -> Result<bool> {
+        self.blob_used_outside("[]", "", blob)
+    }
+
+    /// Whether a message other than `id` in the JSON list `chats`
+    /// names store copy `blob`, in any attachment slot.
+    fn blob_used_outside(&self, chats: &str, id: &str, blob: &str) -> Result<bool> {
+        self.connection
+            .prepare_cached(
+                "SELECT EXISTS (SELECT 1 FROM messages
+                     WHERE NOT (id = ?2 AND chat IN (SELECT value FROM json_each(?1)))
+                       AND (json_extract(content, '$.media.blob') = ?3
+                            OR json_extract(content, '$.card.image.blob') = ?3
+                            OR json_extract(content, '$.motion.blob') = ?3
+                            OR json_extract(content, '$.audio.blob') = ?3
+                            OR EXISTS (SELECT 1 FROM json_each(content, '$.card.carousel') c
+                                       WHERE json_extract(c.value, '$.image.blob') = ?3)))",
+            )?
+            .query_row(params![chats, id, blob], |row| row.get(0))
+    }
+
+    /// Store blob names of the messages matching `filter` (over
+    /// `messages m`), in every attachment slot [`Self::cached_media`]
+    /// reads paths from.
+    fn cached_blobs(&self, filter: &str, params: impl rusqlite::Params) -> Result<Vec<String>> {
+        let mut statement = self.connection.prepare(&format!(
+            "SELECT blob FROM (
+                 SELECT json_extract(m.content, '$.media.blob') AS blob FROM messages m WHERE {filter}
+                 UNION ALL
+                 SELECT json_extract(m.content, '$.card.image.blob') FROM messages m WHERE {filter}
+                 UNION ALL
+                 SELECT json_extract(m.content, '$.motion.blob') FROM messages m WHERE {filter}
+                 UNION ALL
+                 SELECT json_extract(m.content, '$.audio.blob') FROM messages m WHERE {filter}
+                 UNION ALL
+                 SELECT json_extract(c.value, '$.image.blob')
+                 FROM messages m, json_each(m.content, '$.card.carousel') c WHERE {filter}
+             ) WHERE blob IS NOT NULL"
+        ))?;
+        let rows = statement.query_map(params, |row| row.get::<_, String>(0))?;
         rows.collect()
     }
 
@@ -8236,6 +8474,149 @@ mod media_path_tests {
             ids(archive.media_docs_links(chat, 2).expect("rows")),
             ["link"]
         );
+    }
+
+    /// The typed document listing folds names like message search, and
+    /// a blob name round-trips through its slot queries beside the path.
+    #[test]
+    fn documents_find_by_folded_name_and_blobs_round_trip() {
+        let archive = Archive::in_memory().expect("opens");
+        let chat = "1@s.whatsapp.net";
+        archive.ensure_chat(chat, "Ada").expect("chat");
+        let media = |path: Option<PathBuf>| crate::model::Media {
+            mime: "application/pdf".into(),
+            size: 4,
+            width: None,
+            height: None,
+            album: None,
+            path,
+            blob: None,
+            state: crate::model::MediaState::Idle,
+        };
+        let document = |id: &str, at: i64, name: &str, path: Option<PathBuf>| {
+            let mut row = super::tests::message(chat, id, at, false);
+            row.content = Content::Document {
+                media: media(path),
+                file_name: name.into(),
+                caption: None,
+                pages: None,
+            };
+            row
+        };
+        archive
+            .insert_message(
+                &document(
+                    "a",
+                    10,
+                    "Café Menu.pdf",
+                    Some(PathBuf::from("/cache/a.pdf")),
+                ),
+                None,
+            )
+            .expect("stored");
+        archive
+            .insert_message(&document("b", 20, "notes.txt", None), None)
+            .expect("stored");
+        archive
+            .insert_message(&document("c", 30, "cafe-build.log", None), None)
+            .expect("stored");
+        let mut photo = super::tests::message(chat, "photo", 40, false);
+        photo.content = Content::Image {
+            caption: None,
+            media: media(None),
+            motion: Some(crate::model::Motion {
+                path: None,
+                blob: Some(format!("{}.mp4", "b".repeat(64))),
+                state: crate::model::MediaState::Idle,
+            }),
+        };
+        archive.insert_message(&photo, None).expect("stored");
+
+        let ids = |rows: Vec<Message>| rows.into_iter().map(|row| row.id).collect::<Vec<_>>();
+        assert_eq!(
+            ids(archive.documents(chat, None, 10).expect("all")),
+            ["c", "b", "a"]
+        );
+        assert_eq!(
+            ids(archive.documents(chat, Some("CAFE"), 10).expect("folded")),
+            ["c", "a"],
+            "case and accents fold on both sides"
+        );
+        assert_eq!(
+            ids(archive.documents(chat, Some("menu"), 10).expect("named")),
+            ["a"]
+        );
+        assert!(
+            archive
+                .documents(chat, Some("missing"), 10)
+                .expect("none")
+                .is_empty()
+        );
+        assert_eq!(
+            ids(archive.documents(chat, None, 2).expect("cut")),
+            ["c", "b"],
+            "the limit cuts newest first"
+        );
+
+        let blob = format!("{}.pdf", "a".repeat(64));
+        let saved = archive
+            .set_media_blob(chat, "a", None, Some(&blob))
+            .expect("blob")
+            .expect("row");
+        assert_eq!(
+            saved.content.media().unwrap().blob.as_deref(),
+            Some(blob.as_str())
+        );
+        let slots = archive.attachment_slots().expect("slots");
+        assert!(slots.iter().any(|slot| slot.id == "a"
+            && slot.blob.as_deref() == Some(blob.as_str())
+            && slot.path == Some(PathBuf::from("/cache/a.pdf"))));
+        assert!(archive.blob_in_use(&blob).expect("in use"));
+        assert_eq!(
+            archive
+                .blobs_only_in(&[chat.to_owned()], "a")
+                .expect("only"),
+            [blob.clone()]
+        );
+        assert!(
+            archive
+                .blobs_only_in(&[chat.to_owned()], "b")
+                .expect("none only")
+                .is_empty()
+        );
+        let motion_blobs: Vec<_> = archive
+            .motion_slots()
+            .expect("motion slots")
+            .into_iter()
+            .filter_map(|(_, _, _, blob)| blob)
+            .collect();
+        assert_eq!(motion_blobs, [format!("{}.mp4", "b".repeat(64))]);
+        assert!(
+            archive
+                .set_motion_blob(chat, "photo", None)
+                .expect("motion blob forgotten")
+        );
+        assert!(archive.motion_slots().expect("clear").is_empty());
+
+        archive
+            .set_media_blob(chat, "a", None, None)
+            .expect("forgotten");
+        assert!(!archive.blob_in_use(&blob).expect("gone"));
+
+        let mut statement = archive
+            .connection
+            .prepare(
+                "SELECT name FROM sqlite_master WHERE type = 'index' \
+                 AND name IN ('messages_by_kind', 'messages_by_doc_name', \
+                              'messages_by_media_path', 'messages_by_media_blob')",
+            )
+            .expect("index list");
+        let indexes: Vec<String> = statement
+            .query_map([], |row| row.get(0))
+            .expect("indexes")
+            .collect::<Result<Vec<_>>>()
+            .expect("index names");
+        assert_eq!(indexes.len(), 4, "the media indexes exist: {indexes:?}");
     }
 
     #[test]
