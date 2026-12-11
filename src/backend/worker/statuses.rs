@@ -453,6 +453,7 @@ impl Worker {
                         content: Content::Image {
                             caption,
                             media: Media {
+                                blob: None,
                                 mime: "image/jpeg".to_owned(),
                                 size,
                                 width: Some(width),
@@ -593,6 +594,7 @@ mod tests {
             content: crate::model::Content::Video {
                 caption: None,
                 media: crate::model::Media {
+                    blob: None,
                     mime: "video/mp4".into(),
                     size: 10,
                     width: None,

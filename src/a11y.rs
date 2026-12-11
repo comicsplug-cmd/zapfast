@@ -386,6 +386,7 @@ mod tests {
 
     fn media() -> Media {
         Media {
+            blob: None,
             mime: "application/octet-stream".into(),
             size: 1,
             width: None,
@@ -399,6 +400,7 @@ mod tests {
     fn document(state: MediaState, path: Option<&str>) -> Content {
         Content::Document {
             media: Media {
+                blob: None,
                 path: path.map(Into::into),
                 state,
                 ..media()

@@ -1686,9 +1686,13 @@ impl Content {
             },
             Some(old),
         ) = (&mut *self, old.sticker_audio())
-            && new.path.is_none()
         {
-            new.path = old.path.clone();
+            if new.path.is_none() {
+                new.path = old.path.clone();
+            }
+            if new.blob.is_none() {
+                new.blob = old.blob.clone();
+            }
         }
     }
 
@@ -1699,6 +1703,7 @@ impl Content {
         self.keep_sticker_audio(old);
         if let (Some(new), Some(old)) = (self.media_mut(), old.media()) {
             new.path = old.path.clone();
+            new.blob = old.blob.clone();
         }
         if let (
             Self::Image { motion: new, .. },
@@ -1721,6 +1726,7 @@ impl Content {
             for (new, old) in new.carousel.iter_mut().zip(&old.carousel) {
                 if let (Some(new), Some(old)) = (&mut new.image, &old.image) {
                     new.path = old.path.clone();
+                    new.blob = old.blob.clone();
                 }
             }
         }
@@ -1731,10 +1737,13 @@ impl Content {
     /// clip, and each carousel card's image. A file this copy has stays.
     pub fn fill_local_paths(&mut self, other: &Content) {
         self.keep_sticker_audio(other);
-        if let (Some(new), Some(old)) = (self.media_mut(), other.media())
-            && new.path.is_none()
-        {
-            new.path = old.path.clone();
+        if let (Some(new), Some(old)) = (self.media_mut(), other.media()) {
+            if new.path.is_none() {
+                new.path = old.path.clone();
+            }
+            if new.blob.is_none() {
+                new.blob = old.blob.clone();
+            }
         }
         if let (
             Self::Image { motion: new, .. },
@@ -1742,11 +1751,17 @@ impl Content {
                 motion: Some(old), ..
             },
         ) = (&mut *self, other)
-            && new
+        {
+            if new
                 .as_ref()
                 .is_none_or(|new| new.path.is_none() && old.path.is_some())
-        {
-            *new = Some(old.clone());
+            {
+                *new = Some(old.clone());
+            } else if let Some(new) = new.as_mut() {
+                if new.blob.is_none() {
+                    new.blob = old.blob.clone();
+                }
+            }
         }
         if let (
             Self::Interactive {
@@ -1758,10 +1773,13 @@ impl Content {
         ) = (self, other)
         {
             for (new, old) in new.carousel.iter_mut().zip(&old.carousel) {
-                if let (Some(new), Some(old)) = (&mut new.image, &old.image)
-                    && new.path.is_none()
-                {
-                    new.path = old.path.clone();
+                if let (Some(new), Some(old)) = (&mut new.image, &old.image) {
+                    if new.path.is_none() {
+                        new.path = old.path.clone();
+                    }
+                    if new.blob.is_none() {
+                        new.blob = old.blob.clone();
+                    }
                 }
             }
         }
@@ -1796,6 +1814,104 @@ impl Content {
                 for item in &mut card.carousel {
                     if let Some(media) = item.image.as_mut() {
                         forget(&mut media.path, &mut media.state);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Points every attachment that has no local file at the durable
+    /// store copy `resolve` finds for its blob, so a cache clear or a
+    /// moved profile keeps the file instead of offering a download
+    /// again: the main attachment, a motion clip or audio sticker
+    /// sound, and each carousel card's picture. An attachment that
+    /// still has a file where `path` says stays there.
+    pub fn restore_blob_paths(&mut self, resolve: &dyn Fn(&str) -> Option<PathBuf>) {
+        fn restore(media: &mut Media, resolve: &dyn Fn(&str) -> Option<PathBuf>) {
+            if media.path.is_none()
+                && let Some(blob) = &media.blob
+            {
+                media.path = resolve(blob);
+            }
+        }
+        fn restore_motion(motion: &mut Motion, resolve: &dyn Fn(&str) -> Option<PathBuf>) {
+            if motion.path.is_none()
+                && let Some(blob) = &motion.blob
+            {
+                motion.path = resolve(blob);
+            }
+        }
+        if let Some(media) = self.media_mut() {
+            restore(media, resolve);
+        }
+        match self {
+            Self::Image {
+                motion: Some(motion),
+                ..
+            }
+            | Self::Sticker {
+                audio: Some(motion),
+                ..
+            } => restore_motion(motion, resolve),
+            Self::Interactive {
+                card: Some(card), ..
+            } => {
+                for item in &mut card.carousel {
+                    if let Some(media) = item.image.as_mut() {
+                        restore(media, resolve);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Forgets every durable store copy of this message, and the path
+    /// where that path was one of them, for when the store itself was
+    /// emptied: nothing may draw as downloaded from a file that is
+    /// gone. A file in a folder the reader chose keeps its path.
+    pub fn forget_store_blobs(&mut self, store_dir: &std::path::Path) {
+        fn forget(media: &mut Media, store_dir: &std::path::Path) {
+            media.blob = None;
+            if media
+                .path
+                .as_deref()
+                .is_some_and(|path| path.starts_with(store_dir))
+            {
+                media.path = None;
+                media.state = MediaState::Idle;
+            }
+        }
+        fn forget_motion(motion: &mut Motion, store_dir: &std::path::Path) {
+            motion.blob = None;
+            if motion
+                .path
+                .as_deref()
+                .is_some_and(|path| path.starts_with(store_dir))
+            {
+                motion.path = None;
+                motion.state = MediaState::Idle;
+            }
+        }
+        if let Some(media) = self.media_mut() {
+            forget(media, store_dir);
+        }
+        match self {
+            Self::Image {
+                motion: Some(motion),
+                ..
+            }
+            | Self::Sticker {
+                audio: Some(motion),
+                ..
+            } => forget_motion(motion, store_dir),
+            Self::Interactive {
+                card: Some(card), ..
+            } => {
+                for item in &mut card.carousel {
+                    if let Some(media) = item.image.as_mut() {
+                        forget(media, store_dir);
                     }
                 }
             }
@@ -2014,6 +2130,11 @@ pub struct Media {
     /// Decrypted downloaded file.
     #[serde(default)]
     pub path: Option<PathBuf>,
+    /// The file's name in the durable media store (`crate::media_store`):
+    /// its content hash and extension, never a path, so the same file
+    /// is found after the profile moves. `None` until a copy is kept.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub blob: Option<String>,
     /// Non-persisted download state.
     #[serde(skip)]
     pub state: MediaState,
@@ -2036,6 +2157,9 @@ pub struct Motion {
     /// Decrypted downloaded file.
     #[serde(default)]
     pub path: Option<PathBuf>,
+    /// The file's name in the durable media store, as [`Media::blob`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub blob: Option<String>,
     /// Non-persisted download state.
     #[serde(skip)]
     pub state: MediaState,
@@ -3840,6 +3964,7 @@ mod storage_tests {
     #[test]
     fn forgetting_the_cache_keeps_files_kept_elsewhere() {
         let media = |path: &str| super::Media {
+            blob: None,
             mime: "image/jpeg".into(),
             size: 1,
             width: None,
@@ -4300,6 +4425,7 @@ mod tests {
     #[test]
     fn rederived_interactive_content_keeps_every_downloaded_image() {
         let image = |path: Option<&str>| Media {
+            blob: None,
             mime: "image/jpeg".into(),
             size: 1,
             width: None,
@@ -4330,6 +4456,7 @@ mod tests {
             media: image(path),
             animated: false,
             audio: Some(Motion {
+                blob: None,
                 path: sound.map(PathBuf::from),
                 state: MediaState::Idle,
             }),
@@ -4420,6 +4547,7 @@ mod tests {
     /// Builds synthetic attachment metadata for media-state and album regression tests.
     fn media() -> Media {
         Media {
+            blob: None,
             mime: "image/jpeg".into(),
             size: 1,
             width: None,

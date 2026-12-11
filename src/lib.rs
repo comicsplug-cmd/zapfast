@@ -38,6 +38,7 @@ pub mod lottie;
 pub mod macos;
 pub mod markup;
 pub mod media_pause;
+pub mod media_store;
 pub mod mentions;
 pub mod model;
 pub mod motion;

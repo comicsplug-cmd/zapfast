@@ -13194,6 +13194,7 @@ END:VCARD"
     /// Builds synthetic attachment metadata for media-state and album regression tests.
     fn media(w: Option<u32>, h: Option<u32>) -> Media {
         Media {
+            blob: None,
             mime: "image/jpeg".into(),
             size: 1,
             width: w,
@@ -13487,6 +13488,7 @@ END:VCARD"
         let picture = |path: &Path| {
             message(Content::Image {
                 media: Media {
+                    blob: None,
                     path: Some(path.to_path_buf()),
                     ..media(None, None)
                 },
@@ -14632,6 +14634,7 @@ END:VCARD"
     fn a_document_reads_as_not_downloaded_only_when_its_card_waits() {
         let document = |size: u64| Content::Document {
             media: Media {
+                blob: None,
                 mime: "application/pdf".into(),
                 size,
                 ..media(None, None)
@@ -14863,6 +14866,7 @@ mod reaction_tests {
             content: Content::Image {
                 caption: None,
                 media: crate::model::Media {
+                    blob: None,
                     album: None,
                     mime: "image/jpeg".into(),
                     size: 1,
@@ -14951,6 +14955,7 @@ mod reaction_tests {
             content: Content::Image {
                 caption: caption.map(Into::into),
                 media: crate::model::Media {
+                    blob: None,
                     album: None,
                     mime: "image/jpeg".into(),
                     size: 1,
@@ -15097,6 +15102,7 @@ mod reaction_tests {
         own.status = Delivery::Delivered;
         let path = Some(file.to_path_buf());
         let media = |mime: &str, path: Option<PathBuf>, state| Media {
+            blob: None,
             mime: mime.into(),
             size: 1,
             width: None,

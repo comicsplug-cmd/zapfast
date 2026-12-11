@@ -4642,6 +4642,7 @@ pub(crate) mod tests {
             .ensure_chat("1@s.whatsapp.net", "Ada")
             .expect("chat");
         let media = || crate::model::Media {
+            blob: None,
             mime: "application/pdf".into(),
             size: 1,
             width: None,
@@ -5497,6 +5498,7 @@ pub(crate) mod tests {
             motion: None,
             caption: None,
             media: crate::model::Media {
+                blob: None,
                 mime: "image/jpeg".into(),
                 size: 1,
                 width: None,
@@ -5565,6 +5567,7 @@ pub(crate) mod tests {
             motion: None,
             caption: None,
             media: crate::model::Media {
+                blob: None,
                 mime: "image/jpeg".into(),
                 size: 1,
                 width: None,
@@ -5615,6 +5618,7 @@ pub(crate) mod tests {
                 motion: None,
                 caption: None,
                 media: crate::model::Media {
+                    blob: None,
                     mime: "image/jpeg".into(),
                     size: 1,
                     width: None,
@@ -5837,6 +5841,7 @@ pub(crate) mod tests {
     #[test]
     fn removing_a_chat_reports_interactive_card_images() {
         let image = |name: &str| crate::model::Media {
+            blob: None,
             mime: "image/jpeg".into(),
             size: 1,
             width: None,
@@ -7053,6 +7058,7 @@ pub(crate) mod tests {
             caption: None,
             motion: Some(crate::model::Motion::default()),
             media: crate::model::Media {
+                blob: None,
                 mime: "image/jpeg".into(),
                 size: 7,
                 width: None,
@@ -7108,6 +7114,7 @@ pub(crate) mod tests {
             motion: None,
             caption: None,
             media: crate::model::Media {
+                blob: None,
                 mime: "image/jpeg".into(),
                 size: 10,
                 width: None,
@@ -7309,6 +7316,7 @@ pub(crate) mod tests {
             motion: None,
             caption: None,
             media: crate::model::Media {
+                blob: None,
                 mime: "image/jpeg".into(),
                 size: 10,
                 width: None,
@@ -7424,6 +7432,7 @@ pub(crate) mod tests {
                     motion: None,
                     caption: None,
                     media: crate::model::Media {
+                        blob: None,
                         mime: "image/jpeg".into(),
                         size: 10,
                         width: None,
@@ -7483,6 +7492,7 @@ pub(crate) mod tests {
             content: Content::Image {
                 caption: None,
                 media: crate::model::Media {
+                    blob: None,
                     mime: "image/jpeg".into(),
                     size: 10,
                     width: Some(2),
@@ -7538,6 +7548,7 @@ pub(crate) mod tests {
             content: Content::Video {
                 caption: Some("cheers".into()),
                 media: crate::model::Media {
+                    blob: None,
                     mime: "video/mp4".into(),
                     size: 10,
                     width: None,
@@ -7635,6 +7646,7 @@ mod sticker_tests {
             timestamp,
             content: Content::Sticker {
                 media: Media {
+                    blob: None,
                     mime: "image/webp".into(),
                     size: 10,
                     width: Some(512),
@@ -7816,6 +7828,7 @@ mod media_path_tests {
             content: Content::Image {
                 motion: None,
                 media: Media {
+                    blob: None,
                     mime: "image/jpeg".into(),
                     size: 10,
                     width: None,
@@ -7935,6 +7948,7 @@ mod media_path_tests {
             path
         };
         let image = |path: Option<std::path::PathBuf>| Media {
+            blob: None,
             album: None,
             mime: "image/jpeg".into(),
             size: 10,
@@ -8073,6 +8087,7 @@ mod media_path_tests {
         archive.ensure_chat(chat, "Ada").expect("chat");
         archive.ensure_chat(other, "Grace").expect("chat");
         let media = || crate::model::Media {
+            blob: None,
             album: None,
             mime: "image/jpeg".into(),
             size: 1,

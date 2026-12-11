@@ -357,6 +357,7 @@ mod tests {
         let mut row = message(CHAT, id, 100, false);
         row.content = Content::Document {
             media: Media {
+                blob: None,
                 mime: "application/pdf".into(),
                 size: 4,
                 width: None,
@@ -378,6 +379,7 @@ mod tests {
     fn audio_sticker_exports_its_sound() {
         let sticker = Content::Sticker {
             media: Media {
+                blob: None,
                 mime: "image/webp".into(),
                 size: 4,
                 width: None,
@@ -388,6 +390,7 @@ mod tests {
             },
             animated: false,
             audio: Some(crate::model::Motion {
+                blob: None,
                 path: Some("/cache/sticker-audio.ogg".into()),
                 state: MediaState::Idle,
             }),

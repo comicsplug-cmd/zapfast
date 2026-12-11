@@ -14123,6 +14123,7 @@ fn media(
     height: Option<u32>,
 ) -> Media {
     Media {
+        blob: None,
         mime: mime.cloned().unwrap_or_default(),
         size: size.unwrap_or(0),
         width,
@@ -24631,6 +24632,7 @@ mod receipt_tests {
                 motion: None,
                 caption: None,
                 media: Media {
+                    blob: None,
                     album: None,
                     mime: "image/jpeg".into(),
                     size: 1,
@@ -25406,6 +25408,7 @@ mod receipt_tests {
             picture.content = Content::Image {
                 motion: None,
                 media: Media {
+                    blob: None,
                     mime: "image/jpeg".into(),
                     size: 4,
                     width: None,
@@ -25467,6 +25470,7 @@ mod receipt_tests {
         picture.content = Content::Image {
             motion: None,
             media: Media {
+                blob: None,
                 mime: "image/jpeg".into(),
                 size: 10,
                 width: None,
@@ -29371,6 +29375,7 @@ mod chat_removal_tests {
             motion: None,
             caption: None,
             media: crate::model::Media {
+                blob: None,
                 album: None,
                 mime: "image/jpeg".into(),
                 size: 1,
@@ -29942,6 +29947,7 @@ mod saved_download_tests {
         let mut message = receipt_tests::own_message("saved-file", 100);
         message.edited = true;
         let media = Media {
+            blob: None,
             mime: "application/octet-stream".into(),
             size: 7,
             width: None,

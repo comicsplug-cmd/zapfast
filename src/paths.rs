@@ -344,6 +344,13 @@ impl AccountDirs {
         self.cache.join("media")
     }
 
+    /// Downloaded attachments kept by content hash, in the state
+    /// folder: unlike the cache, clearing it is an explicit act, so a
+    /// kept file survives cache clears and profile moves.
+    pub fn media_store_dir(&self) -> PathBuf {
+        self.state.join("media")
+    }
+
     pub fn avatar_cache_dir(&self) -> PathBuf {
         self.cache.join("avatars")
     }

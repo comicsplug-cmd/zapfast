@@ -19753,6 +19753,7 @@ mod tests {
             std::fs::write(path, b"fixture").unwrap();
         }
         let media = |path: Option<PathBuf>| Media {
+            blob: None,
             album: None,
             mime: "image/png".into(),
             size: 7,
@@ -19936,6 +19937,7 @@ mod tests {
                         motion: None,
                         caption: None,
                         media: Media {
+                            blob: None,
                             album: None,
                             mime: "image/png".into(),
                             size: 7,
@@ -20463,6 +20465,7 @@ mod tests {
             motion: None,
             caption: None,
             media: crate::model::Media {
+                blob: None,
                 mime: "image/jpeg".into(),
                 size: 4,
                 width: None,
@@ -22778,6 +22781,7 @@ mod tests {
         let mut row = message(chat, id, timestamp);
         row.content = Content::Audio {
             media: Media {
+                blob: None,
                 mime: "audio/ogg".into(),
                 size: 1,
                 width: None,
@@ -23007,6 +23011,7 @@ mod tests {
             caption: None,
             motion: None,
             media: Media {
+                blob: None,
                 mime: "image/jpeg".into(),
                 size: 1,
                 width: None,
@@ -23110,6 +23115,7 @@ mod tests {
                 motion: None,
                 caption: None,
                 media: Media {
+                    blob: None,
                     mime: "image/jpeg".into(),
                     size: 100,
                     width: None,
@@ -23167,6 +23173,7 @@ mod tests {
         clip.content = Content::Video {
             caption: None,
             media: Media {
+                blob: None,
                 mime: "video/mp4".into(),
                 size: 100,
                 width: None,
@@ -23246,6 +23253,7 @@ mod tests {
             "/tests/fixtures/video/sample.mp4"
         ));
         let media = Media {
+            blob: None,
             album: None,
             mime: "video/mp4".into(),
             size: 1,
@@ -23332,6 +23340,7 @@ mod tests {
         ));
         let photo = PathBuf::from("/fixture/photo.jpg");
         let media = Media {
+            blob: None,
             album: None,
             mime: "image/jpeg".into(),
             size: 1,
@@ -23345,6 +23354,7 @@ mod tests {
                 caption: None,
                 media,
                 motion: Some(crate::model::Motion {
+                    blob: None,
                     path: Some(clip.clone()),
                     ..Default::default()
                 }),
@@ -23394,6 +23404,7 @@ mod tests {
             motion: None,
             caption: None,
             media: Media {
+                blob: None,
                 mime: "image/jpeg".into(),
                 size: 100,
                 width: None,
@@ -23485,6 +23496,7 @@ mod tests {
         let chat = "fixture@s.whatsapp.net";
         let card = || crate::model::InteractiveCard {
             image: Some(Media {
+                blob: None,
                 mime: "image/jpeg".into(),
                 size: 100,
                 width: None,
@@ -25783,6 +25795,7 @@ mod tests {
             motion: None,
             caption: None,
             media: Media {
+                blob: None,
                 mime: "image/jpeg".into(),
                 size: crate::model::ATTACHMENT_DOWNLOAD_LIMIT + 1,
                 width: None,
@@ -26828,6 +26841,7 @@ mod tests {
                 motion: None,
                 caption: None,
                 media: Media {
+                    blob: None,
                     album: None,
                     mime: "image/jpeg".into(),
                     size: 1,
@@ -27162,6 +27176,7 @@ mod tests {
                 motion: None,
                 caption: None,
                 media: Media {
+                    blob: None,
                     album: None,
                     mime: "image/jpeg".into(),
                     size: 1,
@@ -28174,6 +28189,7 @@ mod tests {
         let mut sticker = message(chat, "sticker", 1);
         sticker.content = Content::Sticker {
             media: crate::model::Media {
+                blob: None,
                 mime: "image/webp".into(),
                 size: 1,
                 width: None,
@@ -28195,6 +28211,7 @@ mod tests {
         let mut sticker = message(chat, id, 1);
         sticker.content = Content::Sticker {
             media: crate::model::Media {
+                blob: None,
                 mime: "image/webp".into(),
                 size: 1,
                 width: None,
@@ -28205,6 +28222,7 @@ mod tests {
             },
             animated: true,
             audio: Some(crate::model::Motion {
+                blob: None,
                 path: sound.map(PathBuf::from),
                 state: MediaState::Idle,
             }),
@@ -29116,6 +29134,7 @@ mod name_tests {
             content: Content::Video {
                 caption: None,
                 media: crate::model::Media {
+                    blob: None,
                     mime: "video/mp4".into(),
                     size: 10,
                     width: None,
@@ -29420,6 +29439,7 @@ mod name_tests {
                 motion: None,
                 caption: Some("@987654321012345 looks sharp".into()),
                 media: Media {
+                    blob: None,
                     mime: "image/jpeg".into(),
                     size: 100,
                     width: None,

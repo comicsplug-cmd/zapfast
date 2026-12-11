@@ -90,6 +90,7 @@ fn photo(chat: &str, id: &str) -> Message {
         motion: None,
         caption: None,
         media: crate::model::Media {
+            blob: None,
             mime: "image/jpeg".into(),
             size: 1,
             width: None,
