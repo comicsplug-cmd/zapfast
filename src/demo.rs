@@ -1028,6 +1028,8 @@ pub fn populate(app: &mut App) {
         sticker_bytes: 2_097_152,
         other: 4,
         other_bytes: 524_288,
+        stored_files: 9,
+        stored_bytes: 6_291_456,
     });
     app.scroll_to_bottom = true;
     app.focus_composer = false;

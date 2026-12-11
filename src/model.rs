@@ -2167,6 +2167,8 @@ pub struct Motion {
 
 /// Counts and sizes of the files in an account's media cache, for the
 /// storage rows in Settings. The kind comes from each file's extension.
+/// `stored_*` counts the durable media-store copies kept beside the
+/// cache, which clearing the cache leaves in place.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct StorageStats {
     pub images: u64,
@@ -2177,6 +2179,8 @@ pub struct StorageStats {
     pub sticker_bytes: u64,
     pub other: u64,
     pub other_bytes: u64,
+    pub stored_files: u64,
+    pub stored_bytes: u64,
 }
 
 impl StorageStats {
@@ -2853,6 +2857,8 @@ pub enum Dialog {
     ConfirmRemoveAccount(AccountId),
     /// Confirms emptying one account's media cache.
     ConfirmClearMediaCache(AccountId),
+    /// Confirms deleting one account's durable stored media copies.
+    ConfirmClearMediaStore(AccountId),
     /// Phone number used for pairing-code linking.
     PairWithPhone,
     /// Contacts and the self-chat shortcut.
@@ -3899,6 +3905,15 @@ pub enum Action {
     RemoveAccount(AccountId),
     /// Deletes one account's cached attachments, never its archive.
     ClearMediaCache(AccountId),
+    /// Deletes one account's durable stored media copies, never its
+    /// archive or files in a chosen download folder.
+    ClearMediaStore(AccountId),
+    /// Searches one chat's documents by file name for the info panel.
+    SearchDocuments {
+        chat: ChatId,
+        needle: String,
+        request: u64,
+    },
     /// Turns one account's desktop notifications on or off, from the account
     /// switcher, without showing that account. It stays linked either way.
     SetAccountNotifications(AccountId, bool),

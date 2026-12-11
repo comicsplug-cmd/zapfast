@@ -1425,7 +1425,7 @@ fn media_view(app: &mut App, ui: &mut egui::Ui, chat: &str, tab: MediaTab, overl
         Some(media) => {
             let cut = match tab {
                 MediaTab::Media => media.media_truncated,
-                MediaTab::Docs => media.docs_truncated,
+                MediaTab::Docs => media.docs_truncated || app.info_doc_truncated,
                 MediaTab::Links => media.links_truncated,
             };
             if cut {
@@ -1433,7 +1433,17 @@ fn media_view(app: &mut App, ui: &mut egui::Ui, chat: &str, tab: MediaTab, overl
             }
             match tab {
                 MediaTab::Media => media_grid(app, ui, media, &uris, overlay),
-                MediaTab::Docs => docs_list(app, ui, media, overlay),
+                MediaTab::Docs => {
+                    doc_search_field(app, ui, &media.chat);
+                    // Taken for the frame like the listing, so the rows
+                    // can be borrowed while rows push actions; put back
+                    // unless the search was cleared while drawing.
+                    let results = app.info_doc_results.take();
+                    docs_list(app, ui, media, overlay, results.as_deref());
+                    if app.info_doc_results.is_none() && !app.info_doc_search.trim().is_empty() {
+                        app.info_doc_results = results;
+                    }
+                }
                 MediaTab::Links => links_list(app, ui, media),
             }
         }
@@ -1638,18 +1648,95 @@ fn thumbnail(
     true
 }
 
-/// The chat's documents, newest first: a file icon, the name, and its
-/// pages, size and day. A row goes to its message.
-fn docs_list(app: &mut App, ui: &mut egui::Ui, listing: &ChatMedia, overlay: bool) {
+/// The documents tab's search field: typing asks the archive for this
+/// chat's documents by file name (folded, so case and accents do not
+/// matter), beyond the newest page the listing carries. Clearing the
+/// field goes back to that listing.
+fn doc_search_field(app: &mut App, ui: &mut egui::Ui, chat: &str) {
     let palette = app.palette;
-    if listing.docs.is_empty() {
-        widgets::empty_state(
+    ui.add_space(8.0);
+    let mut changed = false;
+    ui.horizontal(|ui| {
+        ui.add_space(MARGIN);
+        let field = Frame::new()
+            .fill(palette.surface)
+            .corner_radius(CornerRadius::same(theme::RADIUS))
+            .inner_margin(Margin::symmetric(10, 5))
+            .show(ui, |ui| {
+                ui.add(
+                    egui::TextEdit::singleline(&mut app.info_doc_search)
+                        .id(egui::Id::unique("info-doc-search"))
+                        .hint_text(
+                            egui::RichText::new(crate::i18n::gettext(
+                                app.locale,
+                                "Search documents by name",
+                            ))
+                            .color(palette.dim)
+                            .font(theme::regular(13.5)),
+                        )
+                        .font(theme::regular(13.5))
+                        .text_color(palette.text)
+                        .frame(egui::Frame::NONE)
+                        .desired_width(ui.available_width().max(1.0)),
+                )
+            });
+        theme::focus_outline(
             ui,
-            &palette,
-            Icon::FileText,
-            &crate::i18n::gettext(app.locale, "No documents"),
-            &crate::i18n::gettext(app.locale, "Files shared in this chat will show here."),
+            field.inner.id,
+            field.response.rect,
+            f32::from(theme::RADIUS),
         );
+        changed = field.inner.changed();
+        if app.info_doc_search_pending {
+            theme::spinner(ui, 16.0, palette.dim);
+        }
+    });
+    if changed {
+        app.info_doc_search_request += 1;
+        let request = app.info_doc_search_request;
+        let needle = app.info_doc_search.trim().to_owned();
+        if needle.is_empty() {
+            app.info_doc_results = None;
+            app.info_doc_truncated = false;
+            app.info_doc_search_pending = false;
+        } else {
+            app.info_doc_search_pending = true;
+            app.actions.push(Action::SearchDocuments {
+                chat: chat.to_owned(),
+                needle,
+                request,
+            });
+        }
+    }
+    ui.add_space(4.0);
+}
+
+/// The chat's documents, newest first: a file icon, the name, and its
+/// pages, size and day, with whether a file is here to open. A row
+/// goes to its message. While a search is answered (`searched`) its
+/// rows stand in for the listing's own.
+fn docs_list(
+    app: &mut App,
+    ui: &mut egui::Ui,
+    listing: &ChatMedia,
+    overlay: bool,
+    searched: Option<&[Message]>,
+) {
+    let palette = app.palette;
+    let docs = searched.unwrap_or(&listing.docs);
+    if docs.is_empty() {
+        let (title, body) = if searched.is_some() {
+            (
+                crate::i18n::gettext(app.locale, "No matching documents"),
+                crate::i18n::gettext(app.locale, "No file name in this chat matches the search."),
+            )
+        } else {
+            (
+                crate::i18n::gettext(app.locale, "No documents"),
+                crate::i18n::gettext(app.locale, "Files shared in this chat will show here."),
+            )
+        };
+        widgets::empty_state(ui, &palette, Icon::FileText, &title, &body);
         return;
     }
     // `show_rows` reads the spacing from outside its closure.
@@ -1657,8 +1744,8 @@ fn docs_list(app: &mut App, ui: &mut egui::Ui, listing: &ChatMedia, overlay: boo
     egui::ScrollArea::vertical()
         .id_salt(("info-docs", listing.chat.as_str()))
         .auto_shrink([false, false])
-        .show_rows(ui, ROW_HEIGHT, listing.docs.len(), |ui, range| {
-            for message in &listing.docs[range] {
+        .show_rows(ui, ROW_HEIGHT, docs.len(), |ui, range| {
+            for message in &docs[range] {
                 let Content::Document {
                     media,
                     file_name,
@@ -1672,6 +1759,11 @@ fn docs_list(app: &mut App, ui: &mut egui::Ui, listing: &ChatMedia, overlay: boo
                 detail.extend(super::conversation::page_count(app.locale, *pages));
                 detail.push(crate::util::bytes(media.size));
                 detail.push(crate::util::chat_stamp(app.locale, message.timestamp));
+                if media.blob.is_some() {
+                    detail.push(crate::i18n::gettext(app.locale, "Stored").into_owned());
+                } else if !media.path.as_ref().is_some_and(|path| path.is_file()) {
+                    detail.push(crate::i18n::gettext(app.locale, "Not downloaded").into_owned());
+                }
                 if item_row(app, ui, Icon::FileText, file_name, &detail.join(" · ")).clicked() {
                     go_to(app, message, overlay);
                 }

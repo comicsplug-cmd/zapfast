@@ -603,6 +603,14 @@ pub struct App {
     info_media_request: u64,
     /// Whether the worker could not make the listing asked for last.
     pub info_media_failed: bool,
+    /// The info panel's document search text, its answered rows while
+    /// it is non-empty (else the listing's own documents show), and
+    /// the request those rows answer.
+    pub info_doc_search: String,
+    pub(crate) info_doc_results: Option<Vec<Message>>,
+    pub(crate) info_doc_truncated: bool,
+    pub(crate) info_doc_search_pending: bool,
+    pub(crate) info_doc_search_request: u64,
     /// The shown group's members in display order, sorted once per change
     /// rather than every frame.
     pub(crate) info_members: Option<(ChatId, Vec<(String, String)>)>,
@@ -1701,6 +1709,11 @@ impl App {
             info_released: Vec::new(),
             info_media_request: 0,
             info_media_failed: false,
+            info_doc_search: String::new(),
+            info_doc_results: None,
+            info_doc_truncated: false,
+            info_doc_search_pending: false,
+            info_doc_search_request: 0,
             info_members: None,
             info_invite: None,
             info_focus: None,
@@ -4237,13 +4250,19 @@ impl App {
                 cleared,
             } => {
                 if cleared {
-                    // The files are gone whichever measurement this answers:
-                    // what is on screen downloads again rather than drawing
-                    // as broken.
+                    // The cache files are gone whichever measurement this
+                    // answers: what is on screen downloads again rather
+                    // than drawing as broken, unless its durable store
+                    // copy is still here to point at instead.
                     let dir = self.account().dirs.media_cache_dir();
+                    let store = self.account().dirs.media_store_dir();
                     for conversation in self.conversations.values_mut() {
                         for message in &mut conversation.messages {
                             message.content.forget_files_in(&dir);
+                            message.content.restore_blob_paths(&|blob| {
+                                crate::media_store::resolve(&store, blob)
+                                    .filter(|path| path.is_file())
+                            });
                         }
                     }
                     if live {
@@ -4259,6 +4278,41 @@ impl App {
                     if stats.is_some() {
                         self.storage_stats = stats;
                     }
+                }
+            }
+            Event::MediaStoreCleared { token } => {
+                // The stored copies are gone: forget them on screen too,
+                // keeping files in a folder the reader chose (the worker
+                // already kept their paths in the archive).
+                let store = self.account().dirs.media_store_dir();
+                for conversation in self.conversations.values_mut() {
+                    for message in &mut conversation.messages {
+                        message.content.forget_store_blobs(&store);
+                    }
+                }
+                if token == self.storage_token {
+                    self.storage_store_clearing = false;
+                }
+                if live {
+                    let done =
+                        crate::i18n::gettext(self.locale, "Stored attachment copies cleared");
+                    self.toast(done.into_owned());
+                }
+            }
+            Event::DocumentSearch {
+                chat,
+                request,
+                docs,
+                truncated,
+                ..
+            } => {
+                if request == self.info_doc_search_request
+                    && self.info.as_ref().is_some_and(|info| info.chat == chat)
+                    && self.info_media_allowed()
+                {
+                    self.info_doc_results = Some(docs);
+                    self.info_doc_truncated = truncated;
+                    self.info_doc_search_pending = false;
                 }
             }
             Event::Blocklist { state, error } => {
@@ -6209,6 +6263,11 @@ impl App {
         self.info_media_pending = false;
         self.info_media_stale = false;
         self.info_media_failed = false;
+        self.info_doc_search.clear();
+        self.info_doc_results = None;
+        self.info_doc_truncated = false;
+        self.info_doc_search_pending = false;
+        self.info_doc_search_request += 1;
     }
 
     /// The one place the open chat changes: the info panel belongs beside
@@ -11145,6 +11204,27 @@ impl App {
                     account.storage_clearing = true;
                     let token = account.storage_token;
                     account.backend.send(Command::ClearMediaCache { token });
+                }
+            }
+            Action::ClearMediaStore(id) => {
+                if let Some(account) = self.accounts.iter_mut().find(|known| known.id == id) {
+                    account.storage_token += 1;
+                    account.storage_store_clearing = true;
+                    let token = account.storage_token;
+                    account.backend.send(Command::ClearMediaStore { token });
+                }
+            }
+            Action::SearchDocuments {
+                chat,
+                needle,
+                request,
+            } => {
+                if request == self.info_doc_search_request {
+                    self.backend.send(Command::SearchDocuments {
+                        chat,
+                        needle,
+                        request,
+                    });
                 }
             }
             Action::SetAccountNotifications(id, on) => {

@@ -1556,7 +1556,7 @@ fn storage_usage(ui: &mut egui::Ui, app: &mut App) {
         ui,
         &crate::i18n::gettext(
             locale,
-            "Photos, videos, stickers and files {account} downloaded to this computer. Clearing them keeps your messages; attachments download again when you open them.",
+            "Photos, videos, stickers and files {account} downloaded to this computer. Clearing the cache keeps your messages and any stored copies; attachments without a stored copy download again when you open them.",
         )
         .replace("{account}", &account),
         theme::regular(12.5),
@@ -1602,6 +1602,44 @@ fn storage_usage(ui: &mut egui::Ui, app: &mut App) {
         if always || count > 0 {
             storage_bar_row(ui, &palette, &label, count, bytes, total);
         }
+    }
+    // The durable copies the cache clear leaves alone, with their own
+    // clear: they are what keeps a downloaded file when the cache (or
+    // WhatsApp's copy) is gone.
+    if stats.stored_files > 0 || stats.stored_bytes > 0 {
+        ui.add_space(2.0);
+        ui.horizontal(|ui| {
+            theme::text(
+                ui,
+                crate::i18n::gettext(locale, "Stored copies kept"),
+                theme::medium(14.0),
+                palette.text,
+            );
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                let clearing = app.storage_store_clearing;
+                let label = crate::i18n::gettext(locale, "Clear stored…");
+                let clear = ui
+                    .add_enabled_ui(!clearing, |ui| {
+                        theme::soft_button(ui, &palette, Some(Icon::Trash), &label, false)
+                    })
+                    .inner;
+                if clear.clicked() {
+                    let id = app.account().id.clone();
+                    app.actions
+                        .push(Action::ShowDialog(Dialog::ConfirmClearMediaStore(id)));
+                }
+                theme::text(
+                    ui,
+                    format!(
+                        "{} · {}",
+                        stats.stored_files,
+                        crate::util::bytes(stats.stored_bytes)
+                    ),
+                    theme::regular(12.5),
+                    palette.secondary,
+                );
+            });
+        });
     }
 }
 

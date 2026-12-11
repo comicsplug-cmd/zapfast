@@ -462,12 +462,13 @@ pub enum Command {
         chat: ChatId,
         id: String,
     },
-    /// Internal: WhatsApp accepted our revoke of `id`, so its cached `files`
-    /// and original protobuf may go.
+    /// Internal: WhatsApp accepted our revoke of `id`, so its cached `files`,
+    /// stored copies (`blobs`) and original protobuf may go.
     RevokeAccepted {
         chat: ChatId,
         id: String,
         files: Vec<std::path::PathBuf>,
+        blobs: Vec<String>,
     },
     /// Internal: WhatsApp refused our revoke of `id`; `restore` is the
     /// content (and edited flag) it showed before.
@@ -1183,6 +1184,29 @@ pub enum Command {
         token: u64,
         cleared: bool,
     },
+    /// Internal: keeping downloaded attachments in the durable media
+    /// store finished off the runtime. Each item is (chat, message,
+    /// carousel card, motion slot, blob name).
+    MediaStoredBatch {
+        items: Vec<(ChatId, String, Option<usize>, bool, String)>,
+    },
+    /// Deletes this account's durable media-store copies, never the
+    /// archive or files in a chosen download folder. Answered like
+    /// `LoadStorageStats`, with `Event::MediaStoreCleared`.
+    ClearMediaStore {
+        token: u64,
+    },
+    /// Internal: the media store was emptied off the runtime.
+    StoreCleared {
+        token: u64,
+    },
+    /// Documents of one chat whose file name matches `needle`, answered
+    /// by `Event::DocumentSearch` with the same `request`.
+    SearchDocuments {
+        chat: ChatId,
+        needle: String,
+        request: u64,
+    },
     /// Internal file-picker result.
     Picked {
         chat: ChatId,
@@ -1489,6 +1513,20 @@ pub enum Event {
         stats: Option<StorageStats>,
         token: u64,
         cleared: bool,
+    },
+    /// The durable media store was emptied, and the archive no longer
+    /// names its copies. `token` is the `ClearMediaStore` it answers.
+    MediaStoreCleared {
+        token: u64,
+    },
+    /// Documents matching a `Command::SearchDocuments` ask, newest
+    /// first, cut at the same limit as the info panel's listing.
+    DocumentSearch {
+        chat: ChatId,
+        needle: String,
+        request: u64,
+        docs: Vec<Message>,
+        truncated: bool,
     },
     /// Files selected for the composer, to go as documents when `documents`.
     Picked {

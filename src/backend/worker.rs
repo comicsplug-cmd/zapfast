@@ -1309,6 +1309,7 @@ pub async fn run(
                 .is_ok());
     let mut worker = Worker {
         cache_drops_after_commit: Default::default(),
+        blob_drops_after_commit: Default::default(),
         locale,
         privacy_ready: privacy_confirmed,
         privacy_confirmed,
@@ -1842,6 +1843,9 @@ struct Worker {
     /// Cached files whose removal waits for the open archive batch to
     /// commit: should it roll back, their messages still point at them.
     cache_drops_after_commit: std::sync::Mutex<Vec<std::path::PathBuf>>,
+    /// Media-store blobs whose removal waits for the open archive
+    /// batch to commit, for the same reason.
+    blob_drops_after_commit: std::sync::Mutex<Vec<String>>,
     /// The language of the words the worker itself shows the person: file
     /// dialog titles and failure texts. The interface's, sent at start and
     /// whenever the setting changes.
@@ -2564,12 +2568,20 @@ impl Worker {
                 log::warn!("could not list a revoked message's cached files: {error}");
                 Vec::new()
             });
+        let blobs = self
+            .archive
+            .blobs_only_in(&[chat.to_owned()], id)
+            .unwrap_or_else(|error| {
+                log::warn!("could not list a revoked message's stored copies: {error}");
+                Vec::new()
+            });
         let revoked = matches!(
             self.archive.set_content(chat, id, &Content::Revoked, false),
             Ok(true)
         );
         if revoked {
             self.drop_cached_media(&files);
+            self.drop_store_blobs(&blobs);
         }
         revoked
     }
@@ -2619,6 +2631,30 @@ impl Worker {
         }
     }
 
+    /// Deletes durable store copies a removed chat or message named,
+    /// once nothing else names them: the same backlog rule as
+    /// [`Self::drop_cached_media`] inside an open archive batch, and
+    /// the same re-check at deletion time, since a forward made here
+    /// in between may have come to use the copy.
+    fn drop_store_blobs(&self, blobs: &[String]) {
+        if self.archive.in_batch() {
+            self.blob_drops_after_commit
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .extend_from_slice(blobs);
+            return;
+        }
+        let store = self.dirs.media_store_dir();
+        for blob in blobs {
+            if matches!(self.archive.blob_in_use(blob), Ok(true)) {
+                continue;
+            }
+            if let Err(error) = crate::media_store::remove(&store, blob) {
+                log::warn!("could not remove a stored attachment copy: {error}");
+            }
+        }
+    }
+
     /// Deletes a chat and stops everything that could still bring it back.
     fn remove_chat(&mut self, chat: &str, through: i64, delete_media: bool) {
         // A group we left would otherwise keep being asked for metadata and
@@ -2635,6 +2671,7 @@ impl Worker {
                 self.prefetch.forget_chat(chat);
                 if delete_media {
                     self.drop_cached_media(&removed.media);
+                    self.drop_store_blobs(&removed.blobs);
                 }
                 if removed.existed {
                     if self.archive.chat(chat).ok().flatten().is_none() {
@@ -2674,6 +2711,7 @@ impl Worker {
                 self.prefetch.forget_chat(chat);
                 if delete_media {
                     self.drop_cached_media(&removed.media);
+                    self.drop_store_blobs(&removed.blobs);
                 }
                 if removed.existed {
                     self.emit(Event::ChatCleared {
@@ -3191,17 +3229,31 @@ impl Worker {
         self.emit_chats();
     }
 
-    /// Measures the media cache off the runtime, emptying it first when
-    /// `clear`, and hands the result back as `Command::StorageMeasured`.
+    /// Measures the media cache and the durable store off the runtime,
+    /// emptying the cache first when `clear` (the store is cleared
+    /// separately, by `clear_media_store`), and hands the result back
+    /// as `Command::StorageMeasured`.
     fn measure_storage(&mut self, token: u64, clear: bool) {
         let dir = self.dirs.media_cache_dir();
+        let store = self.dirs.media_store_dir();
         let commands = self.commands.clone();
         tokio::task::spawn_blocking(move || {
             if clear && clear_media(&dir).is_err() {
                 log::warn!("could not delete every cached attachment");
             }
             let stats = match measure_media(&dir) {
-                Ok(stats) => Some(stats),
+                Ok(mut stats) => {
+                    match measure_media(&store) {
+                        Ok(stored) => {
+                            stats.stored_files = stored.files_total();
+                            stats.stored_bytes = stored.bytes_total();
+                        }
+                        Err(_) => {
+                            log::warn!("could not measure the stored attachment copies");
+                        }
+                    }
+                    Some(stats)
+                }
                 Err(_) => {
                     log::warn!("could not measure the attachment cache");
                     None
@@ -3212,6 +3264,173 @@ impl Worker {
                 token,
                 cleared: clear,
             });
+        });
+    }
+
+    /// Keeps durable store copies of downloaded attachments off the
+    /// runtime: each item is (chat, message, carousel card, motion
+    /// slot, downloaded file). The copies land through
+    /// `Command::MediaStoredBatch`; a file that is gone by the time
+    /// its copy is read (the cache was cleared under it) simply keeps
+    /// no blob, exactly as before.
+    fn spawn_ingest(&self, items: Vec<(ChatId, String, Option<usize>, bool, PathBuf)>) {
+        if tokio::runtime::Handle::try_current().is_err() {
+            return;
+        }
+        let store = self.dirs.media_store_dir();
+        let commands = self.commands.clone();
+        tokio::task::spawn_blocking(move || {
+            let mut done = Vec::new();
+            for (chat, id, card, motion, path) in items {
+                let extension = path
+                    .extension()
+                    .and_then(|extension| extension.to_str())
+                    .unwrap_or("");
+                match crate::media_store::ingest(&path, &store, extension) {
+                    Ok(blob) => done.push((chat, id, card, motion, blob)),
+                    Err(_) => {
+                        log::debug!("could not keep a stored copy of a downloaded attachment");
+                    }
+                }
+            }
+            if !done.is_empty() {
+                let _ = commands.send(Command::MediaStoredBatch { items: done });
+            }
+        });
+    }
+
+    /// Records the blob names a finished ingest batch kept, pointing
+    /// each affected attachment at its store copy when the file it
+    /// names is not there any more (a moved profile, a cleared cache).
+    fn media_stored(&mut self, items: Vec<(ChatId, String, Option<usize>, bool, String)>) {
+        let store = self.dirs.media_store_dir();
+        let mut touched: Vec<(ChatId, String)> = Vec::new();
+        for (chat, id, card, motion, blob) in items {
+            let saved = if motion {
+                self.archive.set_motion_blob(&chat, &id, Some(&blob))
+            } else {
+                self.archive
+                    .set_media_blob(&chat, &id, card, Some(&blob))
+                    .map(|message| message.is_some())
+            };
+            if !matches!(saved, Ok(true)) {
+                continue;
+            }
+            let stored = crate::media_store::resolve(&store, &blob).filter(|path| path.is_file());
+            if let Some(stored) = stored {
+                if motion {
+                    let current = self
+                        .archive
+                        .message(&chat, &id)
+                        .ok()
+                        .flatten()
+                        .and_then(|row| match row.content {
+                            Content::Image { motion, .. } => motion.and_then(|motion| motion.path),
+                            Content::Sticker { audio, .. } => audio.and_then(|audio| audio.path),
+                            _ => None,
+                        });
+                    if current.as_ref().is_none_or(|path| !path.exists()) {
+                        let _ = self.archive.put_motion_path(&chat, &id, Some(&stored));
+                    }
+                } else {
+                    let missing = self
+                        .archive
+                        .message(&chat, &id)
+                        .ok()
+                        .flatten()
+                        .and_then(|row| row.content.media().cloned())
+                        .is_none_or(|media| {
+                            media.path.as_deref().is_none_or(|path| !path.exists())
+                        });
+                    // A carousel card's slot is not the message's own
+                    // media; `relocate_media` repairs it at startup.
+                    if card.is_none() && missing {
+                        let _ = self
+                            .archive
+                            .put_media_path_at(&chat, &id, card, Some(&stored));
+                    }
+                }
+            }
+            if !touched.contains(&(chat.clone(), id.clone())) {
+                touched.push((chat, id));
+            }
+        }
+        for (chat, id) in touched {
+            self.emit_message(&chat, &id);
+        }
+    }
+
+    /// Empties the durable media store off the runtime; the archive
+    /// forgets its blobs when `Command::StoreCleared` comes back.
+    fn clear_media_store(&mut self, token: u64) {
+        let store = self.dirs.media_store_dir();
+        let commands = self.commands.clone();
+        tokio::task::spawn_blocking(move || {
+            if clear_media(&store).is_err() {
+                log::warn!("could not delete every stored attachment copy");
+            }
+            let _ = commands.send(Command::StoreCleared { token });
+        });
+    }
+
+    /// The store was emptied: no row may name a copy that is gone.
+    /// Paths to files elsewhere (a chosen download folder) stay.
+    fn store_cleared(&mut self, token: u64) {
+        let mut forgotten = 0;
+        for slot in self.archive.attachment_slots().unwrap_or_default() {
+            if slot.blob.is_none() {
+                continue;
+            }
+            let _ = self
+                .archive
+                .set_media_blob(&slot.chat, &slot.id, slot.card, None);
+            if slot.path.as_ref().is_some_and(|path| !path.exists()) {
+                let _ = self
+                    .archive
+                    .put_media_path_at(&slot.chat, &slot.id, slot.card, None);
+            }
+            forgotten += 1;
+        }
+        for (chat, id, path, blob) in self.archive.motion_slots().unwrap_or_default() {
+            if blob.is_none() {
+                continue;
+            }
+            let _ = self.archive.set_motion_blob(&chat, &id, None);
+            if path.as_ref().is_some_and(|path| !path.exists()) {
+                let _ = self.archive.put_motion_path(&chat, &id, None);
+            }
+            forgotten += 1;
+        }
+        if forgotten > 0 {
+            log::info!("stored attachment copies forgotten: {forgotten}");
+        }
+        self.emit(Event::MediaStoreCleared { token });
+        self.measure_storage(token, false);
+    }
+
+    /// Answers one document search for the info panel from the typed
+    /// archive listing, cut like the listing it stands in for.
+    fn search_documents(&mut self, chat: ChatId, needle: String, request: u64) {
+        let result =
+            self.archive
+                .documents(&chat, Some(&needle), crate::model::MEDIA_LIST_LIMIT + 1);
+        let (docs, truncated) = match result {
+            Ok(mut docs) => {
+                let truncated = docs.len() > crate::model::MEDIA_LIST_LIMIT;
+                docs.truncate(crate::model::MEDIA_LIST_LIMIT);
+                (docs, truncated)
+            }
+            Err(error) => {
+                log::warn!("could not search documents: {error}");
+                (Vec::new(), false)
+            }
+        };
+        self.emit(Event::DocumentSearch {
+            chat,
+            needle,
+            request,
+            docs,
+            truncated,
         });
     }
 
@@ -3244,65 +3463,159 @@ impl Worker {
         }
     }
 
-    /// Re-derives archived rows from raw protobufs after parser changes. Also
-    /// repairs moved attachment paths or clears missing files for redownload.
+    /// Repairs moved attachment paths or clears missing files for
+    /// redownload, preferring the durable store copy: a slot whose
+    /// file is gone but whose blob copy is here is re-pointed at it, a
+    /// slot with a file and no blob yet joins the ingest batch that
+    /// keeps one, and a slot with neither forgets both names. Runs at
+    /// startup and after the cache is emptied, which is also where a
+    /// cleared cache's paths come back from the store.
     fn relocate_media(&mut self) {
-        let rows = match self.archive.media_paths().and_then(|rows| {
-            let mut all: Vec<_> = rows
-                .into_iter()
-                .map(|(chat, id, path)| (chat, id, None, path))
-                .collect();
-            all.extend(
-                self.archive
-                    .carousel_media_paths()?
-                    .into_iter()
-                    .map(|(chat, id, card, path)| (chat, id, Some(card), path)),
-            );
-            Ok(all)
-        }) {
-            Ok(rows) => rows,
+        let slots = match self.archive.attachment_slots() {
+            Ok(slots) => slots,
             Err(error) => {
                 log::warn!("could not list attachments: {error}");
                 return;
             }
         };
-        // A clip lives only in the cache: one that is gone downloads again.
-        for (chat, id, path) in self.archive.motion_paths().unwrap_or_default() {
-            if !path.exists() {
-                let _ = self.archive.put_motion_path(&chat, &id, None);
-            }
-        }
+        let store = self.dirs.media_store_dir();
         let (mut moved, mut forgotten) = (0, 0);
-        for (chat, id, card, path) in rows {
-            if path.exists() {
-                continue;
-            }
-            match self.cached_copy(&path) {
-                Some(candidate) => {
-                    if self
-                        .archive
-                        .put_media_path_at(&chat, &id, card, Some(&candidate))
-                        .is_ok()
-                    {
-                        moved += 1;
+        let mut ingest: Vec<(ChatId, String, Option<usize>, bool, PathBuf)> = Vec::new();
+        for slot in slots {
+            let stored = slot
+                .blob
+                .as_deref()
+                .and_then(|blob| crate::media_store::resolve(&store, blob))
+                .filter(|path| path.is_file());
+            match &slot.path {
+                Some(path) if path.exists() => {
+                    if slot.blob.is_none() {
+                        ingest.push((
+                            slot.chat.clone(),
+                            slot.id.clone(),
+                            slot.card,
+                            false,
+                            path.clone(),
+                        ));
                     }
                 }
-                None => {
-                    if self
-                        .archive
-                        .put_media_path_at(&chat, &id, card, None)
-                        .is_ok()
-                    {
+                _ => {
+                    if let Some(copy) = stored {
+                        if self
+                            .archive
+                            .put_media_path_at(&slot.chat, &slot.id, slot.card, Some(&copy))
+                            .is_ok()
+                        {
+                            moved += 1;
+                        }
+                    } else if let Some(path) = &slot.path {
+                        match self.cached_copy(path) {
+                            Some(candidate) => {
+                                if self
+                                    .archive
+                                    .put_media_path_at(
+                                        &slot.chat,
+                                        &slot.id,
+                                        slot.card,
+                                        Some(&candidate),
+                                    )
+                                    .is_ok()
+                                {
+                                    moved += 1;
+                                    if slot.blob.is_none() {
+                                        ingest.push((
+                                            slot.chat.clone(),
+                                            slot.id.clone(),
+                                            slot.card,
+                                            false,
+                                            candidate,
+                                        ));
+                                    }
+                                }
+                            }
+                            None => {
+                                let _ = self
+                                    .archive
+                                    .put_media_path_at(&slot.chat, &slot.id, slot.card, None);
+                                let _ = self
+                                    .archive
+                                    .set_media_blob(&slot.chat, &slot.id, slot.card, None);
+                                forgotten += 1;
+                            }
+                        }
+                    } else {
+                        // No path and no stored copy: the blob is dead.
+                        let _ = self
+                            .archive
+                            .set_media_blob(&slot.chat, &slot.id, slot.card, None);
                         forgotten += 1;
                     }
                 }
             }
         }
+        // Motion clips and audio sticker sounds take the same repair.
+        for (chat, id, path, blob) in self.archive.motion_slots().unwrap_or_default() {
+            let stored = blob
+                .as_deref()
+                .and_then(|blob| crate::media_store::resolve(&store, blob))
+                .filter(|path| path.is_file());
+            match &path {
+                Some(path) if path.exists() => {
+                    if blob.is_none() {
+                        ingest.push((chat.clone(), id.clone(), None, true, path.clone()));
+                    }
+                }
+                _ => {
+                    if let Some(copy) = stored {
+                        if self
+                            .archive
+                            .put_motion_path(&chat, &id, Some(&copy))
+                            .is_ok()
+                        {
+                            moved += 1;
+                        }
+                    } else if let Some(path) = &path {
+                        match self.cached_copy(path) {
+                            Some(candidate) => {
+                                if self
+                                    .archive
+                                    .put_motion_path(&chat, &id, Some(&candidate))
+                                    .is_ok()
+                                {
+                                    moved += 1;
+                                    if blob.is_none() {
+                                        ingest.push((
+                                            chat.clone(),
+                                            id.clone(),
+                                            None,
+                                            true,
+                                            candidate,
+                                        ));
+                                    }
+                                }
+                            }
+                            None => {
+                                let _ = self.archive.put_motion_path(&chat, &id, None);
+                                let _ = self.archive.set_motion_blob(&chat, &id, None);
+                                forgotten += 1;
+                            }
+                        }
+                    } else {
+                        let _ = self.archive.set_motion_blob(&chat, &id, None);
+                        forgotten += 1;
+                    }
+                }
+            }
+        }
+        discard_attachment_staging(&store);
         if moved + forgotten > 0 {
             log::info!(
                 "attachments: {moved} re-pointed to {}, {forgotten} to fetch again",
                 self.dirs.media_cache_dir().display()
             );
+        }
+        if !ingest.is_empty() {
+            self.spawn_ingest(ingest);
         }
     }
 
@@ -7120,8 +7433,17 @@ impl Worker {
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner()),
         );
+        let blob_drops = std::mem::take(
+            &mut *self
+                .blob_drops_after_commit
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner()),
+        );
         match self.archive.end_batch() {
-            Ok(()) => self.drop_cached_media(&drops),
+            Ok(()) => {
+                self.drop_cached_media(&drops);
+                self.drop_store_blobs(&blob_drops);
+            }
             Err(error) => {
                 log::warn!("could not commit a batch of archive writes: {error}");
             }
@@ -8460,7 +8782,12 @@ impl Worker {
                 accepted,
             } => self.edit_settled(chat, id, generation, accepted),
             Command::Revoke { chat, id } => self.revoke(chat, id),
-            Command::RevokeAccepted { chat, id, files } => self.revoke_accepted(&chat, &id, files),
+            Command::RevokeAccepted {
+                chat,
+                id,
+                files,
+                blobs,
+            } => self.revoke_accepted(&chat, &id, files, blobs),
             Command::RevokeFailed {
                 chat,
                 id,
@@ -8512,6 +8839,14 @@ impl Worker {
             }
             Command::LoadStorageStats { token } => self.measure_storage(token, false),
             Command::ClearMediaCache { token } => self.measure_storage(token, true),
+            Command::ClearMediaStore { token } => self.clear_media_store(token),
+            Command::StoreCleared { token } => self.store_cleared(token),
+            Command::MediaStoredBatch { items } => self.media_stored(items),
+            Command::SearchDocuments {
+                chat,
+                needle,
+                request,
+            } => self.search_documents(chat, needle, request),
             Command::StorageMeasured {
                 stats,
                 token,
@@ -10118,7 +10453,12 @@ impl Worker {
                 let result = result
                     .and_then(|path| {
                         let saved = self.archive.put_motion_path(&chat, &id, Some(&path));
-                        self.record_download(path, saved)
+                        let confirmed = matches!(saved, Ok(true));
+                        let downloaded = self.record_download(path.clone(), saved);
+                        if confirmed && downloaded.is_ok() {
+                            self.spawn_ingest(vec![(chat.clone(), id.clone(), None, true, path)]);
+                        }
+                        downloaded
                     })
                     .map_err(|error| failure_text(self.locale, &error));
                 self.emit(Event::Motion {
@@ -11912,7 +12252,16 @@ impl Worker {
                 .archive
                 .put_media_path_at(&chat, &id, card, Some(&path))
                 .map(|message| message.is_some());
-            self.record_download(path, saved)
+            let confirmed = matches!(saved, Ok(true));
+            let downloaded = self.record_download(path.clone(), saved);
+            // A picker-only fetch is working set, not a kept file: it
+            // enters the store only when the reader asked for the
+            // message itself (`clicked`), as a fetched sticker's sound
+            // or clip does through the motion path above.
+            if confirmed && downloaded.is_ok() && !(for_picker && !clicked) {
+                self.spawn_ingest(vec![(chat.clone(), id.clone(), card, false, path)]);
+            }
+            downloaded
         });
         if for_picker && transferred && result.is_err() {
             // A local write failure must not schedule a phone retry or another
@@ -12807,9 +13156,17 @@ impl Worker {
                 log::warn!("could not list a deleted message's cached files: {error}");
                 Vec::new()
             });
+        let blobs = self
+            .archive
+            .blobs_only_in(&aliases, id)
+            .unwrap_or_else(|error| {
+                log::warn!("could not list a deleted message's stored copies: {error}");
+                Vec::new()
+            });
         match self.archive.delete_message_aliases(&aliases, id) {
             Ok(found) => {
                 self.drop_cached_media(&files);
+                self.drop_store_blobs(&blobs);
                 for chat in aliases {
                     self.emit(Event::MessageDeleted {
                         chat: chat.clone(),
@@ -12840,7 +13197,7 @@ impl Worker {
             ));
             return;
         };
-        let (files, restore) = self.start_revoke(&chat, &id);
+        let (files, blobs, restore) = self.start_revoke(&chat, &id);
         let commands = self.commands.clone();
         let locale = self.locale;
         tokio::spawn(async move {
@@ -12848,7 +13205,12 @@ impl Worker {
                 .revoke_message_raw(jid, id.clone(), RevokeType::Sender)
                 .await
             {
-                Ok(_) => Command::RevokeAccepted { chat, id, files },
+                Ok(_) => Command::RevokeAccepted {
+                    chat,
+                    id,
+                    files,
+                    blobs,
+                },
                 Err(error) => Command::RevokeFailed {
                     chat,
                     id,
@@ -12872,7 +13234,11 @@ impl Worker {
         &self,
         chat: &str,
         id: &str,
-    ) -> (Vec<std::path::PathBuf>, Option<(Content, bool)>) {
+    ) -> (
+        Vec<std::path::PathBuf>,
+        Vec<String>,
+        Option<(Content, bool)>,
+    ) {
         let old = self.archive.message(chat, id).ok().flatten();
         let files = self
             .archive
@@ -12880,6 +13246,13 @@ impl Worker {
             .unwrap_or_else(|error| {
                 // Keeping the files is the safe side: another message may use them.
                 log::warn!("could not list a revoked message's cached files: {error}");
+                Vec::new()
+            });
+        let blobs = self
+            .archive
+            .blobs_only_in(&[chat.to_owned()], id)
+            .unwrap_or_else(|error| {
+                log::warn!("could not list a revoked message's stored copies: {error}");
                 Vec::new()
             });
         if let Ok(true) = self.archive.mark_revoking(chat, id) {
@@ -12890,11 +13263,17 @@ impl Worker {
         let restore = old
             .filter(|old| !matches!(old.content, Content::Revoked))
             .map(|old| (old.content, old.edited));
-        (files, restore)
+        (files, blobs, restore)
     }
 
     /// WhatsApp accepted our revoke: what the message kept for a retry goes.
-    fn revoke_accepted(&self, chat: &str, id: &str, files: Vec<std::path::PathBuf>) {
+    fn revoke_accepted(
+        &self,
+        chat: &str,
+        id: &str,
+        files: Vec<std::path::PathBuf>,
+        blobs: Vec<String>,
+    ) {
         match self.archive.forget_revoked(chat, id) {
             Ok(true) => {
                 // A forward made here since may have come to use a file.
@@ -12903,6 +13282,7 @@ impl Worker {
                     .filter(|file| matches!(self.archive.file_in_use(file), Ok(false)))
                     .collect();
                 self.drop_cached_media(&files);
+                self.drop_store_blobs(&blobs);
                 // Its pin went with it.
                 self.emit_chat(chat);
             }
@@ -22714,6 +23094,7 @@ mod receipt_tests {
             std::env::temp_dir().join(format!("zapfast-worker-test-{}-{n}", std::process::id()));
         let worker = Worker {
             cache_drops_after_commit: Default::default(),
+            blob_drops_after_commit: Default::default(),
             locale: crate::i18n::Locale::default(),
             privacy_ready: true,
             privacy_confirmed: true,
@@ -25456,6 +25837,206 @@ mod receipt_tests {
             Event::StorageStats { token: 7, cleared: true, stats: Some(stats) }
                 if stats.files_total() == 0
         )));
+    }
+
+    /// A downloaded file with a store copy survives the media cache
+    /// being emptied: relocate re-points it at the store instead of
+    /// forgetting it for redownload.
+    #[tokio::test]
+    async fn a_stored_copy_survives_clearing_the_cache() {
+        use crate::model::{Media, MediaState};
+        let (mut worker, _events, _inbox, _wa) = receipt_tests::worker();
+        let cache = worker.dirs.media_cache_dir();
+        std::fs::create_dir_all(&cache).expect("cache");
+        let cached = cache.join("photo.jpg");
+        std::fs::write(&cached, b"jpeg-bytes").expect("file");
+        let mut picture = incoming("photo", 100);
+        picture.content = Content::Image {
+            motion: None,
+            media: Media {
+                blob: None,
+                mime: "image/jpeg".into(),
+                size: 10,
+                width: None,
+                height: None,
+                album: None,
+                path: None,
+                state: MediaState::Idle,
+            },
+            caption: None,
+        };
+        worker.store_message(picture, None, None);
+        worker
+            .archive
+            .set_media_path(PEER, "photo", &cached)
+            .expect("path")
+            .expect("row");
+        let store = worker.dirs.media_store_dir();
+        let blob = crate::media_store::ingest(&cached, &store, "jpg").expect("ingested");
+        worker
+            .archive
+            .set_media_blob(PEER, "photo", None, Some(&blob))
+            .expect("blob")
+            .expect("row");
+
+        clear_media(&cache).expect("cleared");
+        assert!(!cached.exists());
+        worker
+            .handle_command(Command::StorageMeasured {
+                stats: Some(measure_media(&cache).expect("measured")),
+                token: 7,
+                cleared: true,
+            })
+            .await;
+        let media = worker
+            .archive
+            .message(PEER, "photo")
+            .expect("read")
+            .expect("row")
+            .content
+            .media()
+            .cloned()
+            .expect("media");
+        let stored = crate::media_store::resolve(&store, &blob).expect("valid blob");
+        assert_eq!(
+            media.path,
+            Some(stored.clone()),
+            "the store copy takes the cache file's place"
+        );
+        assert_eq!(media.blob.as_deref(), Some(blob.as_str()));
+        assert!(stored.exists());
+    }
+
+    /// A finished ingest records the blob and points a slot with no
+    /// file at the copy it just kept.
+    #[test]
+    fn a_finished_ingest_records_the_blob_and_repoints_a_missing_path() {
+        use crate::model::{Media, MediaState};
+        let (mut worker, _events, _inbox, _wa) = receipt_tests::worker();
+        std::fs::create_dir_all(&worker.dirs.cache).expect("cache dir");
+        let source = worker.dirs.cache.join("incoming.jpg");
+        std::fs::write(&source, b"jpeg-bytes").expect("file");
+        let mut picture = incoming("photo", 100);
+        picture.content = Content::Image {
+            motion: None,
+            media: Media {
+                blob: None,
+                mime: "image/jpeg".into(),
+                size: 10,
+                width: None,
+                height: None,
+                album: None,
+                path: None,
+                state: MediaState::Idle,
+            },
+            caption: None,
+        };
+        worker.store_message(picture, None, None);
+        let store = worker.dirs.media_store_dir();
+        let blob = crate::media_store::ingest(&source, &store, "jpg").expect("ingested");
+        worker.media_stored(vec![(
+            PEER.to_owned(),
+            "photo".to_owned(),
+            None,
+            false,
+            blob.clone(),
+        )]);
+        let media = worker
+            .archive
+            .message(PEER, "photo")
+            .expect("read")
+            .expect("row")
+            .content
+            .media()
+            .cloned()
+            .expect("media");
+        assert_eq!(media.blob.as_deref(), Some(blob.as_str()));
+        assert_eq!(
+            media.path,
+            crate::media_store::resolve(&store, &blob),
+            "the missing path now points at the stored copy"
+        );
+    }
+
+    /// Clearing the store forgets every blob it held, and paths that
+    /// pointed at files that are gone, while a file in a chosen folder
+    /// keeps its path.
+    #[tokio::test]
+    async fn clearing_the_store_forgets_blobs_but_keeps_chosen_folder_files() {
+        use crate::model::{Media, MediaState};
+        let (mut worker, events, _inbox, _wa) = receipt_tests::worker();
+        let elsewhere = tempfile::tempdir().expect("temp");
+        let cache = worker.dirs.media_cache_dir();
+        std::fs::create_dir_all(&cache).expect("cache");
+        let store = worker.dirs.media_store_dir();
+        let cached = cache.join("photo.jpg");
+        let kept = elsewhere.path().join("kept.jpg");
+        std::fs::write(&cached, b"jpeg").expect("file");
+        std::fs::write(&kept, b"jpeg").expect("file");
+        for id in ["photo", "kept"] {
+            let mut picture = incoming(id, 100);
+            picture.content = Content::Image {
+                motion: None,
+                media: Media {
+                    blob: None,
+                    mime: "image/jpeg".into(),
+                    size: 4,
+                    width: None,
+                    height: None,
+                    album: None,
+                    path: None,
+                    state: MediaState::Idle,
+                },
+                caption: None,
+            };
+            worker.store_message(picture, None, None);
+        }
+        worker
+            .archive
+            .set_media_path(PEER, "photo", &cached)
+            .expect("path")
+            .expect("row");
+        worker
+            .archive
+            .set_media_path(PEER, "kept", &kept)
+            .expect("path")
+            .expect("row");
+        let blob = crate::media_store::ingest(&cached, &store, "jpg").expect("ingested");
+        for id in ["photo", "kept"] {
+            worker
+                .archive
+                .set_media_blob(PEER, id, None, Some(&blob))
+                .expect("blob")
+                .expect("row");
+        }
+        std::fs::remove_file(&cached).expect("cache file gone");
+        clear_media(&store).expect("store cleared");
+        worker.store_cleared(7);
+        let media = |id: &str| {
+            worker
+                .archive
+                .message(PEER, id)
+                .expect("read")
+                .expect("row")
+                .content
+                .media()
+                .cloned()
+                .expect("media")
+        };
+        assert_eq!(media("photo").blob, None, "the stored copy is forgotten");
+        assert_eq!(media("photo").path, None, "its gone file is not drawn");
+        assert_eq!(media("kept").blob, None);
+        assert_eq!(
+            media("kept").path,
+            Some(kept.clone()),
+            "a chosen folder's file stays where it is"
+        );
+        assert!(kept.exists());
+        assert!(
+            events
+                .try_iter()
+                .any(|event| matches!(event, Event::MediaStoreCleared { token: 7 }))
+        );
     }
 
     /// A duplicate delivery or a history replay reclassifies the same message,
@@ -29758,7 +30339,8 @@ mod missing_attachment_tests {
         let raw = |worker: &Worker| worker.archive.raw(&row.chat, &row.id).unwrap();
 
         // Refused: the message comes back with everything it had.
-        let (files, restore) = worker.start_revoke(&row.chat, &row.id);
+        let (files, blobs, restore) = worker.start_revoke(&row.chat, &row.id);
+        assert!(blobs.is_empty(), "nothing was kept in the store yet");
         assert_eq!(files, vec![file.clone()]);
         assert!(matches!(shown(&worker), Content::Revoked));
         assert_eq!(raw(&worker).as_deref(), Some(b"keys".as_slice()));
@@ -29777,9 +30359,9 @@ mod missing_attachment_tests {
         assert!(file.exists());
 
         // Accepted: now the file and the original go.
-        let (files, _) = worker.start_revoke(&row.chat, &row.id);
+        let (files, blobs, _) = worker.start_revoke(&row.chat, &row.id);
         assert!(file.exists());
-        worker.revoke_accepted(&row.chat, &row.id, files);
+        worker.revoke_accepted(&row.chat, &row.id, files, blobs);
         assert!(matches!(shown(&worker), Content::Revoked));
         assert_eq!(raw(&worker), None);
         assert!(!file.exists());

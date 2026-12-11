@@ -106,6 +106,14 @@ fn hex(bytes: &[u8]) -> String {
 /// discarded by the worker's staging sweep.
 pub fn ingest(source: &Path, store_dir: &Path, extension: &str) -> std::io::Result<String> {
     std::fs::create_dir_all(store_dir)?;
+    // The same bytes kept already (a forward downloaded again, a
+    // backfill over a file the store has) need no second copy: hash
+    // first and keep the copy that is there.
+    let (known_hash, _) = hash_file(source)?;
+    let known_blob = blob_name(&known_hash, extension);
+    if resolve(store_dir, &known_blob).is_some_and(|path| path.is_file()) {
+        return Ok(known_blob);
+    }
     let staging = store_dir.join(format!(
         ".{}-{:016x}.part",
         std::process::id(),

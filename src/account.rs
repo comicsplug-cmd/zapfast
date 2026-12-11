@@ -59,6 +59,8 @@ pub struct Account {
     pub storage_token: u64,
     /// Whether the media cache is being emptied.
     pub storage_clearing: bool,
+    /// Whether the durable media-store copies are being deleted.
+    pub storage_store_clearing: bool,
     pub chat_export: Option<(u64, crate::archive::chat_export::Counts)>,
     pub(crate) chat_export_sequence: u64,
     pub(crate) chat_export_allowed_sent: Option<bool>,
@@ -265,6 +267,7 @@ impl Account {
             storage_stats: None,
             storage_token: 0,
             storage_clearing: false,
+            storage_store_clearing: false,
             chat_export: None,
             chat_export_sequence: 0,
             chat_export_allowed_sent: None,
